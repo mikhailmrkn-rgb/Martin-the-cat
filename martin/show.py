@@ -153,8 +153,8 @@ class Show:
         yield from self._wait(0.35)
         pace = typing_pace(text)
         for ch in text:
-            if not focus_ok():
-                raise Fallback("something else got the keyboard focus while Martin was typing")
+            if not focus_ok() and not (yield from self._until(focus_ok, 0.5)):   # (a blink while Windows
+                raise Fallback("something else got the keyboard focus while Martin was typing")   # switches)
             yield from self._wait(kb.aim(ch, pace * 0.65))
             kb.press(ch)
             self.env.type_text(ch)
@@ -162,7 +162,7 @@ class Show:
             yield from self._wait(pace * 0.35)
             kb.release()
         yield from self._wait(enter_after)
-        if not focus_ok():
+        if not focus_ok() and not (yield from self._until(focus_ok, 0.5)):
             raise Fallback("something else got the keyboard focus before Enter")
         yield from self._wait(kb.aim("\n", 0.12))
         kb.press("\n")
