@@ -3,7 +3,7 @@
 Windows may say *"Windows protected your PC"* because the .exe isn't code-signed. Click **More info → Run anyway**.
 
 ### What's new in 2.2.0
-- **Watch Martin work.** When you ask Martin to open an app, he runs to the Start button, pounces on it and types the app's name into Start search. When you ask for a website or a search, he jumps up to your browser's address bar and types it in a new tab. While he types, a little keyboard pops up and a paw comes up from the bottom of the screen to press the keys, leaving pawprints. It works in Russian too.
+- **Watch Martin work.** When you ask Martin to open an app, he runs to the Start button, pounces on it and types the app's name into Start search. When you ask for a website or a search, he jumps up to your browser's address bar and types it in a new tab. While he types, a little keyboard pops up and a paw comes up from the bottom of the screen to press the keys, leaving pawprints. The keyboard switches to Russian letters when Martin types in Russian.
 - **New: "search for …" opens the search in your browser**, so you see the results. Martin still looks things up quietly when he needs facts to answer you.
 - It's safe: Martin only types while the Start menu or the browser has the focus. If you click somewhere else, he stops at once and opens it the quick way. Settings can turn the show off.
 - **Martin walks faster** (about 60% quicker) and runs faster when he chases the toy.
