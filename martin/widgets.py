@@ -9,9 +9,9 @@ import os
 import re
 import time
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen,
-                           QPixmap, QRadialGradient)
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
+                           QPixmap, QRadialGradient, QRegion)
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextBrowser,
                                QVBoxLayout, QWidget)
 
@@ -47,15 +47,16 @@ class CatWindow(QWidget):
         self.setWindowTitle("Martin the Cat")
         self.sim = sim
         self.sprites = {}
-        self.layers = {}      # pose -> (body without head, head): for turning the head
+        self.turns = {}       # pose -> head-turn frames and pupil pictures (for looking at the pointer)
         for pose in sim.meta:
             self.sprites[pose] = QPixmap(os.path.join(sprite_dir, sim.meta[pose]["file"]))
-            head = sim.meta[pose].get("head")
-            if head:
-                body_pm = QPixmap(os.path.join(sprite_dir, head["body"]))
-                head_pm = QPixmap(os.path.join(sprite_dir, head["head"]))
-                if not body_pm.isNull() and not head_pm.isNull():
-                    self.layers[pose] = (body_pm, head_pm)
+            t = sim.meta[pose].get("turn")
+            if t:
+                frames = [QPixmap(os.path.join(sprite_dir, f)) for f in t["frames"]]
+                eyes = [{k: QPixmap(os.path.join(sprite_dir, e[k]["file"])) for k in ("pupil", "glint") if k in e}
+                        for e in t["eyes"]]
+                if all(not f.isNull() for f in frames):
+                    self.turns[pose] = {"frames": frames, "eyes": eyes}
         self._cache = {}
         self._press = None
         self._drag = False
@@ -87,22 +88,21 @@ class CatWindow(QWidget):
         h *= (1 - look["hidden"])
         return QPointF(self.sim.x, self.sim.y - h * look["sy"] - look["lift"] + 4)
 
-    def _pixmap(self, pose, layer=None):
-        """The pose's picture (or its "body"/"head" layer) scaled for the screen, cached."""
+    def _pixmap(self, pose, src=None, key=None):
+        """The pose's picture (or another picture `src` of it, cached under `key`) scaled for the screen."""
         dpr = self.devicePixelRatioF() or 1.0
-        key = (pose, layer, round(self.sim.scale, 4), dpr)
-        pm = self._cache.get(key)
+        ck = (pose, key, round(self.sim.scale, 4), dpr)
+        pm = self._cache.get(ck)
         if pm is None:
-            if layer is None:
+            if src is None:
                 src = self.sprites[pose]
                 w, h = self.sim.dims(pose)
             else:
-                src = self.layers[pose][0 if layer == "body" else 1]
                 w, h = src.width() * self.sim.scale, src.height() * self.sim.scale
             pm = src.scaled(QSize(max(1, round(w * dpr)), max(1, round(h * dpr))),
                             Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             pm.setDevicePixelRatio(dpr)
-            self._cache[key] = pm
+            self._cache[ck] = pm
         return pm
 
     # ---- drawing -----------------------------------------------------------------------
@@ -139,9 +139,11 @@ class CatWindow(QWidget):
         p.rotate(look["rot"])
         p.scale(-look["sx"] if look["flip"] else look["sx"], look["sy"])
         target = QRectF(-gx, -gy + hidden * h, w, h)
-        yaw, pitch = look["head"] or (0.0, 0.0)
-        if pose in self.layers and (abs(yaw) > 0.01 or abs(pitch) > 0.01):
-            self._draw_turned_head(p, pose, target, -yaw if look["flip"] else yaw, pitch)
+        yaw, _ = look["head"] or (0.0, 0.0)
+        ex, ey = look["eyes"] or (0.0, 0.0)
+        if pose in self.turns and (abs(yaw) > 0.01 or abs(ex) > 0.02 or abs(ey) > 0.02):
+            sign = -1 if look["flip"] else 1      # the painter is mirrored: turn the other way in the picture
+            self._draw_looking(p, pose, target, sign * yaw, sign * ex, ey)
         else:
             pm = self._pixmap(pose)
             p.drawPixmap(target, pm, QRectF(pm.rect()))
@@ -150,22 +152,68 @@ class CatWindow(QWidget):
         self._draw_effects(p, ax, ay - h * look["sy"] * (1 - hidden), w)
         p.end()
 
-    def _draw_turned_head(self, p, pose, target, yaw, pitch):
-        """Body stays still; the head tilts around the neck and leans towards where Martin looks."""
+    def _turn_frame(self, pose, i):
+        """The whole pose with head-turn frame i pasted in, at full size, then scaled (cached)."""
+        dpr = self.devicePixelRatioF() or 1.0
+        ck = (pose, ("turn", i), round(self.sim.scale, 4), dpr)
+        pm = self._cache.get(ck)
+        if pm is None:
+            rx, ry, _, _ = self.sim.meta[pose]["turn"]["rect"]
+            img = self.sprites[pose].toImage().convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            painter = QPainter(img)
+            painter.setCompositionMode(QPainter.CompositionMode_Source)   # replace, don't blend
+            painter.drawPixmap(int(rx), int(ry), self.turns[pose]["frames"][i])
+            painter.end()
+            w, h = self.sim.dims(pose)
+            pm = QPixmap.fromImage(img).scaled(QSize(max(1, round(w * dpr)), max(1, round(h * dpr))),
+                                               Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(dpr)
+            self._cache[ck] = pm
+        return pm
+
+    def _draw_looking(self, p, pose, target, yaw, ex, ey):
+        """The head turned towards the pointer (pre-rendered frames, smoothly bent - no cut
+        edges) and the pupils moved inside the eyes."""
         s = self.sim.scale
-        info = self.sim.meta[pose]["head"]
-        body = self._pixmap(pose, "body")
-        p.drawPixmap(target, body, QRectF(body.rect()))
-        head = self._pixmap(pose, "head")
-        px = target.left() + info["pivot"][0] * s
-        py = target.top() + info["pivot"][1] * s
-        p.save()
-        p.translate(px + yaw * 0.035 * info["w"] * s, py + pitch * 0.03 * info["h"] * s)
-        p.rotate(yaw * 9.0)
-        p.translate(-px, -py)
-        p.drawPixmap(QRectF(target.left() + info["x"] * s, target.top() + info["y"] * s,
-                            info["w"] * s, info["h"] * s), head, QRectF(head.rect()))
-        p.restore()
+        t = self.sim.meta[pose]["turn"]
+        art = self.turns[pose]
+        # the head: cross-fade between the two nearest frames (each a whole picture, so the
+        # body underneath is identical in both and nothing shows at the edges of the head area)
+        yaws = t["yaws"]
+        yaw = max(yaws[0], min(yaws[-1], yaw))
+        i = max(0, min(len(yaws) - 2, next((k for k in range(len(yaws) - 1) if yaw <= yaws[k + 1]), len(yaws) - 2)))
+        f = (yaw - yaws[i]) / (yaws[i + 1] - yaws[i])
+        a = self._turn_frame(pose, i)
+        p.drawPixmap(target, a, QRectF(a.rect()))
+        if f > 0.02:
+            b = self._turn_frame(pose, i + 1)
+            p.save()
+            p.setOpacity(f)
+            p.drawPixmap(target, b, QRectF(b.rect()))
+            p.restore()
+        # the eyes: pupils slide towards the pointer (clipped to the eye), catch-lights stay put
+        c0, c1 = t["eye_centers"][i], t["eye_centers"][i + 1]
+        for n, eye in enumerate(t["eyes"]):
+            cx = c0[n][0] + (c1[n][0] - c0[n][0]) * f
+            cy = c0[n][1] + (c1[n][1] - c0[n][1]) * f
+            erx, ery = eye["r"]
+            for kind in ("pupil", "glint"):
+                info = eye.get(kind)
+                src = art["eyes"][n].get(kind)
+                if info is None or src is None or src.isNull():
+                    continue
+                dx, dy = (ex * 0.45 * erx, ey * 0.35 * ery) if kind == "pupil" else (0.0, 0.0)
+                pm = self._pixmap(pose, src, (kind, n))
+                rect = QRectF(target.left() + (cx + info["off"][0] + dx) * s,
+                              target.top() + (cy + info["off"][1] + dy) * s, info["w"] * s, info["h"] * s)
+                p.save()
+                if kind == "pupil":
+                    ell = QPainterPath()
+                    ell.addEllipse(QRectF(target.left() + (cx - erx) * s, target.top() + (cy - ery) * s,
+                                          2 * erx * s, 2 * ery * s))
+                    p.setClipPath(ell, Qt.IntersectClip)
+                p.drawPixmap(rect, pm, QRectF(pm.rect()))
+                p.restore()
 
     def _draw_effects(self, p, ax, top, w):
         sim = self.sim
@@ -181,6 +229,8 @@ class CatWindow(QWidget):
                 p.drawText(QPointF(ax + sim.size * (0.15 + 0.35 * u), top + sim.size * (0.15 - 0.45 * u)), "z")
         for kind, start in sim.effects:
             u = (now - start) / 2.2
+            if u < 0:
+                continue
             if kind == "hearts":
                 for i in range(4):
                     v = u * 1.2 - i * 0.12
@@ -258,6 +308,98 @@ class CatWindow(QWidget):
             self._click_timer.stop()
             self._press = None
             self.double_clicked.emit()
+
+
+class ToyWindow(QWidget):
+    """Martin's ball of yarn. Drag it to play; let go while moving to throw it."""
+
+    grabbed = Signal(QPointF)
+    dragged = Signal(QPointF)
+    released = Signal(QPointF)
+
+    def __init__(self, toy):
+        super().__init__()
+        _setup_overlay(self)
+        self.setWindowTitle("Martin's toy")
+        self.toy = toy
+        self.floor_gap = 999.0
+        self._press = None
+        self.setCursor(Qt.OpenHandCursor)
+        self.setToolTip("Martin's toy - pick it up, or throw it!")
+        self.resize_for(toy.r)
+
+    def resize_for(self, r):
+        self.toy.r = r
+        side = int(r * 3.4)
+        self.resize(side, side)
+
+    def sync(self, floor_y=None):
+        self.floor_gap = 999.0 if floor_y is None else max(0.0, floor_y - (self.toy.y + self.toy.r))
+        self.move(round(self.toy.x - self.width() / 2), round(self.toy.y - self.height() / 2))
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.toy.r
+        c = QPointF(self.width() / 2, self.height() / 2)
+        if self.floor_gap < 3 * r and self.toy.state != "carried":   # shadow on the floor
+            k = 1 - self.floor_gap / (3 * r)
+            g = QRadialGradient(QPointF(c.x(), c.y() + r + self.floor_gap), r * 1.1)
+            g.setColorAt(0, QColor(0, 0, 0, int(70 * k)))
+            g.setColorAt(1, QColor(0, 0, 0, 0))
+            p.save()
+            p.translate(c.x(), c.y() + r + min(self.floor_gap, r * 0.6))
+            p.scale(1.0, 0.25)
+            p.setPen(Qt.NoPen)
+            p.setBrush(g)
+            p.drawEllipse(QPointF(0, 0), r * 1.1, r * 1.1)
+            p.restore()
+        p.translate(c)
+        p.rotate(math.degrees(self.toy.spin))
+        # a loose strand
+        tail = QPainterPath()
+        tail.moveTo(r * 0.55, r * 0.75)
+        tail.cubicTo(r * 1.1, r * 1.25, r * 1.5, r * 0.6, r * 1.55, r * 1.3)
+        p.setPen(QPen(QColor(205, 84, 92), max(1.5, r * 0.11), Qt.SolidLine, Qt.RoundCap))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(tail)
+        # the ball
+        g = QRadialGradient(QPointF(-r * 0.35, -r * 0.4), r * 1.5)
+        g.setColorAt(0, QColor(252, 150, 150))
+        g.setColorAt(0.55, QColor(226, 92, 100))
+        g.setColorAt(1, QColor(158, 48, 64))
+        p.setPen(QPen(QColor(140, 40, 56), max(1.0, r * 0.05)))
+        p.setBrush(g)
+        p.drawEllipse(QPointF(0, 0), r, r)
+        # wound strands
+        p.setClipRegion(QRegion(QRect(int(-r), int(-r), int(2 * r), int(2 * r)), QRegion.Ellipse))
+        p.setBrush(Qt.NoBrush)
+        for i, (ang, rx, ry) in enumerate([(20, 1.0, 0.45), (75, 0.95, 0.4), (130, 1.0, 0.5), (-35, 0.9, 0.35),
+                                           (100, 0.6, 0.95)]):
+            p.save()
+            p.rotate(ang)
+            p.setPen(QPen(QColor(255, 196, 196, 170) if i % 2 else QColor(176, 58, 76, 160), max(1.0, r * 0.07)))
+            for k in (0.0, 0.25, 0.5):
+                p.drawEllipse(QPointF(0, k * r * 0.6 - r * 0.15), r * rx * (1 - k * 0.3), r * ry * (1 - k * 0.3))
+            p.restore()
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._press = e.globalPosition()
+            self.setCursor(Qt.ClosedHandCursor)
+            self.grabbed.emit(e.globalPosition())
+
+    def mouseMoveEvent(self, e):
+        if self._press is not None:
+            self.dragged.emit(e.globalPosition())
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self._press is not None:
+            self._press = None
+            self.setCursor(Qt.OpenHandCursor)
+            self.released.emit(e.globalPosition())
 
 
 class SpeechBubble(QWidget):

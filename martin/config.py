@@ -30,6 +30,7 @@ DEFAULTS = {
     "api_key": "",               # Claude key, stored encrypted with Windows DPAPI (see winapi.protect)
     "stats": {},                 # "YYYY-MM-DD" -> {"focus_minutes", "sessions", "blocked"}
     "welcomed": False,
+    "toy": True,                 # Martin's ball of yarn in the corner of the screen
 }
 
 
@@ -84,6 +85,7 @@ class Config:
             d["llama_variant"] = ""
         d["use_gpu"] = bool(d.get("use_gpu", True))
         d["allow_commands"] = bool(d.get("allow_commands", True))
+        d["toy"] = bool(d.get("toy", True))
         if not isinstance(d.get("stats"), dict):
             d["stats"] = {}
 

@@ -22,6 +22,7 @@ The photo file names and the per-pose settings are in POSES below.
 
 import argparse
 import json
+import math
 import os
 
 import numpy as np
@@ -45,17 +46,23 @@ POSES = {
 }
 AVATAR = {"photo": "sit", "box": (590, 460, 1200, 1070)}   # square around the face
 
-# Poses whose head turns towards the mouse pointer. In sprite pixels: `outline` goes
-# around the head and ears (generous outside the cat - that part is see-through anyway),
-# `neck_y` is where fur stays behind the head when it moves, `pivot` is the neck joint.
+# Poses whose head turns towards the mouse pointer. In sprite pixels: `outline` goes around
+# the head and ears (generous outside the cat), `pivot` is the neck joint, `face` the middle of
+# the face (x, y, radius), `eyes` the eye openings (x, y, radius x, radius y).
 HEADS = {
     "sit": {"outline": [(95, 0), (333, 0), (333, 60), (296, 95), (291, 135), (263, 162), (220, 171),
                         (180, 163), (160, 140), (155, 100), (142, 80), (95, 45)],
-            "neck_y": 105, "pivot": (220, 178)},
+            "pivot": (220, 178), "face": (217, 105, 46),
+            "eyes": [(185, 92.5, 13, 8.5), (248.5, 88, 12.5, 9)]},
     "lie": {"outline": [(585, 0), (790, 0), (790, 60), (760, 105), (745, 135), (705, 160), (660, 169),
                         (630, 151), (617, 115), (612, 95), (590, 40)],
-            "neck_y": 112, "pivot": (680, 186)},
+            "pivot": (680, 186), "face": (662, 104, 44),
+            "eyes": [(629, 93.5, 10, 8.5), (688, 93, 13, 10)]},
 }
+TURN_YAWS = [-1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75, 1.0]
+TURN_DEGREES = 7.0        # head tilt at a full turn
+TURN_SHIFT = 0.025        # whole head leans this much of its width
+TURN_FACE = 0.06          # eyes/nose/mouth slide this much further (makes it look like a turn)
 REFERENCE = "sit"   # best-lit photo: the others are colour-matched to it
 
 
@@ -192,37 +199,127 @@ def ground(img):
     return int(xs.mean()), int(rows[-1])
 
 
-def split_head(out_dir, pose, meta):
-    """Cuts a pose into a body layer (head removed, the gap filled with fur) and a head
-    layer, so the app can turn the head while the body stays still. Drawn together
-    without moving, they give back the original picture."""
+def _premul(img):
+    out = img.astype(np.float32)
+    out[..., :3] *= out[..., 3:4] / 255.0
+    return out
+
+
+def _unpremul(img):
+    out = img.copy()
+    a = out[..., 3:4]
+    out[..., :3] = np.where(a > 0, out[..., :3] * 255.0 / np.maximum(a, 1e-3), 0)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def _split_eye(img, eye):
+    """Takes the pupil (and its catch-light) out of one eye. Returns the pupil and the
+    catch-light as small RGBA pictures plus where they sit, and paints iris over the pupil."""
+    cx, cy, rx, ry = eye
+    h, w = img.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w]
+    inside = ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0
+    lum = img[..., :3].astype(np.float32) @ np.array([0.3, 0.59, 0.11], np.float32)
+    dark = np.clip((70.0 - lum) / 35.0, 0, 1) * inside             # the pupil, soft-edged
+    glint = np.clip((lum - 150.0) / 50.0, 0, 1) * inside           # the white catch-light
+    pupil_core = (dark > 0.35) | (glint > 0)
+    # the pupil picture: dark fur colour where the pupil is, catch-light painted over with pupil colour
+    pupil_rgb = img[..., :3].copy()
+    if pupil_core.any():
+        mean_dark = img[..., :3][dark > 0.8].mean(0) if (dark > 0.8).any() else np.array([20, 16, 12])
+        pupil_rgb[glint > 0] = mean_dark
+    pupil = np.dstack([pupil_rgb, (np.maximum(dark, (glint > 0) * 1.0) * 255).astype(np.uint8)])
+    glint_img = np.dstack([np.full((h, w, 3), 245, np.uint8), (glint * 255).astype(np.uint8)])
+    # the eye without its pupil: iris painted in from the ring around it
+    hole = cv2.dilate(pupil_core.astype(np.uint8), np.ones((3, 3), np.uint8)) & inside.astype(np.uint8)
+    bgr = cv2.cvtColor(img[..., :3], cv2.COLOR_RGB2BGR)
+    filled = cv2.cvtColor(cv2.inpaint(bgr, hole * 255, 4, cv2.INPAINT_TELEA), cv2.COLOR_BGR2RGB)
+    empty = img.copy()
+    empty[hole > 0, :3] = filled[hole > 0]
+
+    def crop(layer):
+        a = layer[..., 3]
+        if a.max() == 0:
+            return None
+        x0, y0, x1, y1 = Image.fromarray(a).getbbox()
+        return layer[y0:y1, x0:x1], [float(x0 - cx), float(y0 - cy)]
+    return empty, crop(pupil), crop(glint_img)
+
+
+def _displacement(spec, shape, yaw):
+    """How far each pixel moves for a head turn: the head (soft-edged at the neck, so
+    nothing is cut) tilts around the neck and leans, and the face slides a little more."""
+    h, w = shape
+    mask = np.zeros((h, w), np.float32)
+    cv2.fillPoly(mask, [np.int32(spec["outline"])], 1.0)
+    head = cv2.GaussianBlur(mask, (0, 0), 9) * mask + cv2.GaussianBlur(mask, (0, 0), 9) * (1 - mask)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    px, py = spec["pivot"]
+    a = math.radians(TURN_DEGREES * yaw)
+    rx = px + (xx - px) * math.cos(a) - (yy - py) * math.sin(a)
+    ry = py + (xx - px) * math.sin(a) + (yy - py) * math.cos(a)
+    xs = [p[0] for p in spec["outline"]]
+    head_w = max(xs) - min(xs)
+    fx, fy, fr = spec["face"]
+    face = np.exp(-((xx - fx) ** 2 + (yy - fy) ** 2) / (2 * fr * fr)) * head
+    dx = head * (rx - xx + yaw * TURN_SHIFT * head_w) + face * yaw * TURN_FACE * 2 * fr
+    dy = head * (ry - yy)
+    return dx, dy
+
+
+def make_turns(out_dir, pose, meta):
+    """Head-turn frames for a pose: the head bends smoothly (no cut edges), and the pupils
+    are separate pictures so the app can move them towards the mouse pointer."""
     spec = HEADS[pose]
     img = np.asarray(Image.open(os.path.join(out_dir, meta[pose]["file"])).convert("RGBA")).copy()
     h, w = img.shape[:2]
-    mask = np.zeros((h, w), np.uint8)
-    cv2.fillPoly(mask, [np.int32(spec["outline"])], 255)
-    head_a = img[:, :, 3].astype(np.float32) * (mask / 255.0)
-    # body: inside the outline, fur is kept below the neck line (same outline as before) and its
-    # colour is painted in from the fur around it - never from the see-through background
-    alpha = img[:, :, 3]
-    unknown = ((mask > 0) | (alpha < 200)).astype(np.uint8) * 255
-    rgb = cv2.cvtColor(img[:, :, :3], cv2.COLOR_RGB2BGR)
-    filled = cv2.cvtColor(cv2.inpaint(rgb, unknown, 15, cv2.INPAINT_TELEA), cv2.COLOR_BGR2RGB)
-    ys = np.arange(h, dtype=np.float32)[:, None]
-    keep = np.clip((ys - spec["neck_y"]) / 12.0, 0, 1) * np.ones((1, w), np.float32)
-    inside = mask > 0
-    body = img.copy()
-    body[inside, :3] = filled[inside]
-    body_a = alpha.astype(np.float32)
-    body_a[inside] = alpha[inside] * keep[inside]
-    body[:, :, 3] = np.clip(body_a, 0, 255).astype(np.uint8)
-    head = img.copy()
-    head[:, :, 3] = np.clip(head_a, 0, 255).astype(np.uint8)
-    x0, y0, x1, y1 = Image.fromarray(head[:, :, 3]).getbbox()
-    Image.fromarray(body).save(os.path.join(out_dir, pose + "_body.png"), optimize=True)
-    Image.fromarray(head[y0:y1, x0:x1]).save(os.path.join(out_dir, pose + "_head.png"), optimize=True)
-    meta[pose]["head"] = {"body": pose + "_body.png", "head": pose + "_head.png", "x": int(x0), "y": int(y0),
-                          "w": int(x1 - x0), "h": int(y1 - y0), "pivot": list(spec["pivot"])}
+    eyes = []
+    base = img
+    for i, eye in enumerate(spec["eyes"]):
+        base, pupil, glint = _split_eye(base, eye)
+        info = {"c": [eye[0], eye[1]], "r": [eye[2], eye[3]]}
+        for kind, layer in (("pupil", pupil), ("glint", glint)):
+            if layer is not None:
+                name = "%s_eye%d_%s.png" % (pose, i, kind)
+                Image.fromarray(layer[0]).save(os.path.join(out_dir, name), optimize=True)
+                info[kind] = {"file": name, "off": layer[1], "w": layer[0].shape[1], "h": layer[0].shape[0]}
+        eyes.append(info)
+    pre = _premul(base)
+    frames, centers, box = [], [], None
+    for yaw in TURN_YAWS:
+        dx, dy = _displacement(spec, (h, w), yaw)
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        sx, sy = xx - dx, yy - dy                     # where each output pixel comes from
+        for _ in range(2):                            # refine: the displacement at the source
+            ddx = cv2.remap(dx, sx, sy, cv2.INTER_LINEAR)
+            ddy = cv2.remap(dy, sx, sy, cv2.INTER_LINEAR)
+            sx, sy = xx - ddx, yy - ddy
+        out = cv2.remap(pre, sx, sy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+        frames.append(_unpremul(out))
+        cs = []
+        for e in spec["eyes"]:                        # where the eyes went
+            qx, qy = e[0], e[1]
+            for _ in range(4):
+                ix, iy = int(round(min(w - 1, max(0, qx)))), int(round(min(h - 1, max(0, qy))))
+                qx, qy = e[0] + dx[iy, ix], e[1] + dy[iy, ix]
+            cs.append([round(float(qx), 2), round(float(qy), 2)])
+        centers.append(cs)
+        moved = (np.abs(dx) > 0.2) | (np.abs(dy) > 0.2)
+        ys_, xs_ = np.nonzero(moved)
+        if len(xs_):
+            b = [xs_.min(), ys_.min(), xs_.max() + 1, ys_.max() + 1]
+            box = b if box is None else [min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3])]
+    x0, y0 = max(0, int(box[0]) - 4), max(0, int(box[1]) - 4)
+    x1, y1 = min(w, int(box[2]) + 4), min(h, int(box[3]) + 4)
+    files = []
+    for i, f in enumerate(frames):
+        name = "%s_turn%d.png" % (pose, i)
+        Image.fromarray(f[y0:y1, x0:x1]).save(os.path.join(out_dir, name), optimize=True)
+        files.append(name)
+    for old in ("head",):
+        meta[pose].pop(old, None)
+    meta[pose]["turn"] = {"rect": [x0, y0, x1 - x0, y1 - y0], "yaws": TURN_YAWS, "frames": files,
+                          "eye_centers": centers, "pivot": list(spec["pivot"]), "eyes": eyes}
 
 
 def main():
@@ -237,7 +334,7 @@ def main():
         with open(path) as f:
             meta = json.load(f)
         for pose in HEADS:
-            split_head(args.out, pose, meta)
+            make_turns(args.out, pose, meta)
         with open(path, "w") as f:
             json.dump(meta, f, indent=1)
         print("head layers ->", args.out)
@@ -314,7 +411,7 @@ def main():
     rgb.putalpha(mask.resize((256, 256), Image.LANCZOS))
     rgb.save(os.path.join(args.out, "avatar.png"), optimize=True)
     for pose in HEADS:
-        split_head(args.out, pose, meta)
+        make_turns(args.out, pose, meta)
     with open(os.path.join(args.out, "cat.json"), "w") as f:
         json.dump(meta, f, indent=1)
     print("done ->", args.out)

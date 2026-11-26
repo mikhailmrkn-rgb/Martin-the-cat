@@ -149,8 +149,11 @@ class CatSim:
         self.effects = []                # [(kind, start_clock)]
         self.idle_count = 0
         self.happy_until = 0.0
+        self.run = False                 # running (chasing the toy): faster than walking
+        self.playing = False             # a game of fetch is on: don't wander off or go home
         self.gaze = None                 # screen point Martin looks at (the mouse pointer), or None
         self.head = [0.0, 0.0]           # current head turn: yaw (-1 left … 1 right), pitch (-1 up … 1 down)
+        self.eyes = [0.0, 0.0]           # where the pupils point (-1 … 1 each way); they move faster
 
     # ---- sizes ---------------------------------------------------------------
     def set_size(self, size):
@@ -338,7 +341,7 @@ class CatSim:
     def head_pivot(self, look=None):
         """Screen position of the neck joint of the current pose (None if the head can't turn)."""
         look = look or self.look()
-        head = self.meta[look["pose"]].get("head")
+        head = self.meta[look["pose"]].get("turn")
         if head is None:
             return None
         m = self.meta[look["pose"]]
@@ -349,20 +352,24 @@ class CatSim:
         return x, y
 
     def _update_head(self, dt):
-        target = (0.0, 0.0)
+        target, eyes = (0.0, 0.0), (0.0, 0.0)
         look = self.look()
         can_look = self.state in ("idle", "peek") and look["pose"] in ("sit", "lie") and \
-            self.meta[look["pose"]].get("head") is not None
+            self.meta[look["pose"]].get("turn") is not None
         if can_look and self.gaze is not None:
             px, py = self.head_pivot(look)
             face_y = py - 0.25 * self.size        # look from the eyes, not the neck
             dx, dy = self.gaze[0] - px, self.gaze[1] - face_y
             if math.hypot(dx, dy) < 9 * self.size:
-                reach = 2.2 * self.size
-                target = (max(-1.0, min(1.0, dx / reach)), max(-1.0, min(1.0, dy / reach)))
+                clamp = lambda v: max(-1.0, min(1.0, v))
+                target = (clamp(dx / (2.2 * self.size)), clamp(dy / (2.2 * self.size)))
+                eyes = (clamp(dx / (0.9 * self.size)), clamp(dy / (0.9 * self.size)))
         k = min(1.0, dt * 6.0)
         self.head[0] += (target[0] - self.head[0]) * k
         self.head[1] += (target[1] - self.head[1]) * k
+        k = min(1.0, dt * 14.0)                   # eyes are quicker than the head
+        self.eyes[0] += (eyes[0] - self.eyes[0]) * k
+        self.eyes[1] += (eyes[1] - self.eyes[1]) * k
 
     def update(self, dt, platforms):
         dt = max(0.0, min(dt, 0.1))
@@ -410,7 +417,7 @@ class CatSim:
         if self.platform is None or self.target_x is None:
             self._arrive()
             return
-        step = self.speed * dt
+        step = self.speed * (2.4 if self.run else 1.0) * dt
         d = self.target_x - self.x
         if abs(d) <= step:
             self.x = self.target_x
@@ -421,13 +428,24 @@ class CatSim:
         self.x += math.copysign(step, d)
         self.walk_phase += step / (0.42 * self.size)
 
-    def _start_jump(self, x, platform):
+    def hop(self, apex_y):
+        """Jumps straight up (towards apex_y, at most ~3 cat heights) and lands where it started."""
+        if self.platform is None or self.state not in ("idle", "walk"):
+            return False
+        self.plan = []
+        apex = max(apex_y, self.y - 3.2 * self.size)
+        self._start_jump(self.x, self.platform, apex=min(apex, self.y - 0.3 * self.size))
+        self.effects.append(("swipe", self.clock + self.jump["crouch"] + self.jump["T"] * 0.35))
+        return True
+
+    def _start_jump(self, x, platform, apex=None):
         if self.platform is None:
             self._fall()
             return
         dx, dy = x - self.x, platform.y - self.y
-        apex = min(self.y, platform.y) - (0.25 * self.size + 0.12 * abs(dx))
-        duration = 0.38 + abs(dx) / 2400.0 + abs(dy) / 3000.0
+        if apex is None:
+            apex = min(self.y, platform.y) - (0.25 * self.size + 0.12 * abs(dx))
+        duration = 0.38 + abs(dx) / 2400.0 + abs(dy) / 3000.0 + max(0.0, min(self.y, platform.y) - apex) / 2600.0
         self.facing = 1 if dx > 0 else (-1 if dx < 0 else self.facing)
         self.jump = {"x0": self.x, "y0": self.y, "x1": x, "y1": platform.y, "T": duration,
                      "H": _arc_height(self.y, platform.y, apex), "p": platform, "crouch": 0.12}
@@ -551,6 +569,10 @@ class CatSim:
     def _decide(self):
         self.idle_count += 1
         r = self.rng
+        if self.playing:                 # the game decides where Martin goes
+            self._enter("idle", "sit")
+            self.wait = 0.5
+            return
         if self.mode == "sleep":
             self._enter("sleep", "doze")
             return
@@ -648,6 +670,6 @@ class CatSim:
             k = 1 - self.land_t / 0.2
             sy *= 1 - 0.13 * k
             sx *= 1 + 0.09 * k
-        head = tuple(self.head) if self.meta[pose].get("head") is not None else None
+        turns = self.meta[pose].get("turn") is not None
         return {"pose": pose, "flip": flip, "sx": sx, "sy": sy, "rot": rot, "lift": lift, "hidden": hidden,
-                "head": head}
+                "head": tuple(self.head) if turns else None, "eyes": tuple(self.eyes) if turns else None}

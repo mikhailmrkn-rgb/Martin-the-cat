@@ -178,3 +178,37 @@ def test_head_turns_towards_the_pointer(app):
     for _ in range(30):
         a.sim.update(1 / 30, a.platforms)
     assert abs(a.sim.head[0]) < 0.1
+
+
+def test_throwing_the_toy_and_fetch_in_the_app(app):
+    from PySide6.QtCore import QPointF
+    a = app
+    a.cursor_pos = lambda: (1300.0, 400.0)
+    step(a, 1)
+    assert a.toy_win.isVisible() and a.toy.state == "rest"
+    corner = a.toy.x
+    a._toy_grabbed(QPointF(a.toy.x, a.toy.y))
+    import time as _t
+    for i in range(6):
+        a._toy_last -= 1 / 60
+        a._toy_dragged(QPointF(corner + i * 30, a.toy.y - 20))
+    a._toy_released(QPointF(corner + 150, a.toy.y))
+    assert a.toy.state == "flying" and a.play.state == "chase"
+
+    def frames(seconds):
+        for _ in range(int(seconds * 30)):
+            a._last_frame -= 1 / 30
+            a._frame()
+            a._refresh_world()
+    for _ in range(50):
+        frames(1)
+        if a.toy.state == "carried" or not a.play.active:
+            break
+    assert a.toy.state == "carried" or not a.play.active
+    for _ in range(40):
+        frames(1)
+        if not a.play.active:
+            break
+    assert not a.play.active and abs(a.sim.x - 1300) < 0.7 * a.sim.size
+    a.toy_to_corner()
+    assert a.toy.x == corner

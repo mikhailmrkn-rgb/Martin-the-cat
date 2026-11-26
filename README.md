@@ -28,7 +28,8 @@ Get **`Martin the Cat.exe`** from the [**Releases**](../../releases/latest) page
 | **Right-click** (or the tray icon) | Focus / break / stop, *Call Martin here*, *Nap time*, *Hide*, today's stats, Settings |
 | **Focus session** | A small clock counts down on the taskbar while Martin naps beside it. Click the clock to pause it. When it ends there's a chime and a 5-minute break starts. |
 | **Distractions** | During focus, if the window in front is YouTube, Instagram, TikTok, Reddit, X, Facebook, Netflix, Twitch… Martin runs over and minimizes it. You can change the list, or have Martin *just tell you off* instead. |
-| **Watching you** | While sitting or lying, Martin's head turns and tilts towards your mouse pointer; the body stays still. |
+| **Watching you** | While sitting or lying, Martin's head turns towards your mouse pointer and the eyes follow it. The body stays still. |
+| **The toy** | A ball of yarn lies in the corner of the screen. Pick it up and Martin jumps for it. Throw it and it bounces off the screen edges and the taskbar. Martin chases it, picks it up and brings it back to your pointer. The tray menu can put it back or hide it. |
 | **Free time** | Martin sits, wanders, explores your windows, peeks over the taskbar edge and dozes off. If you're away for 4 minutes Martin naps. Martin hides while a full-screen game or video is playing. |
 
 Things you can type: `help me focus`, `focus 50`, `study for an hour`, `break`, `pause`, `resume`, `stop`, `how long left`, `stats`, `block reddit`, `unblock youtube`, `block discord.exe`, `what's blocked`, `nap`, `wake up`, `come here`, `your name is Mochi`. Some Russian phrases work too (`помоги сосредоточиться 40 минут`, `перерыв`, `стоп`).
@@ -70,7 +71,8 @@ You need Windows 10 or 11 and Python 3.10+.
 
 - **Windows:** frameless, see-through, always-on-top Qt windows. Windows only sends clicks to Martin's visible pixels, so the empty space around Martin never gets in the way.
 - **Platforms:** a few times a second it lists the visible windows (`EnumWindows`, DWM frame bounds, cloaked and tool windows skipped). Each window's top edge is something to stand on wherever no window in front covers it. When you move a window Martin rides along. When you close it Martin falls.
-- **Behaviour:** a small state machine in [`martin/sim.py`](martin/sim.py) (walk, jump arcs, gravity, squash and stretch, peek, sleep, swat). It's plain Python, so it's tested without a screen.
+- **Behaviour:** a small state machine in [`martin/sim.py`](martin/sim.py) (walk, run, jump arcs, gravity, squash and stretch, peek, sleep, swat). The toy's physics and the game of fetch are in [`martin/toy.py`](martin/toy.py). Both are plain Python, so they're tested without a screen.
+- **Head turns:** [`tools/make_sprites.py`](tools/make_sprites.py) pre-renders 9 head-turn pictures per pose with a smooth warp. The head tilts and leans, the face slides a little and the neck fur stretches, so there's no cut. The pupils are separate small pictures that slide inside the eyes.
 - **Distractions:** during focus it checks the foreground window's title and program name once a second.
 - **AI:** [`martin/ai`](martin/ai). `server.py` starts `llama-server` on 127.0.0.1 and streams OpenAI-style chat completions with tool calls. `tools.py` holds the 20 PC tools. `agent.py` runs the model → tools → model loop.
 

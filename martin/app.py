@@ -21,7 +21,8 @@ from .ai.agent import Assistant
 from .config import APP_NAME, Config, app_dir
 from .focus import BREAK, FOCUS, FocusTimer, fmt_clock, fmt_minutes
 from .sim import Area, CatSim, Platform, compute_platforms, floor_for
-from .widgets import CatWindow, ChatBox, SpeechBubble, TimerClock
+from .toy import Play, ToySim
+from .widgets import CatWindow, ChatBox, SpeechBubble, TimerClock, ToyWindow
 
 log = logging.getLogger("martin")
 
@@ -128,6 +129,11 @@ class MartinTheCatApp(QObject):
         self.chat = ChatBox()
         self.clock = TimerClock()
         self.clock.set_scale(self.config["size"] / 150.0)
+        self.toy = ToySim(radius=self.config["size"] * 0.11)
+        self.toy_win = ToyWindow(self.toy)
+        self.play = Play(self.sim, self.toy, say=lambda text: self.say(text, 2.5), rng=self.rng)
+        self._toy_grab_off = (0.0, 0.0)
+        self._toy_last = time.monotonic()
 
         self.bridge = _Bridge()
         self.bridge.event.connect(self._ai_event, Qt.QueuedConnection)
@@ -152,12 +158,16 @@ class MartinTheCatApp(QObject):
         self.chat.submitted.connect(self.on_message)
         self.chat.closed.connect(self._chat_closed)
         self.chat.setup_requested.connect(self.open_ai_setup)
+        self.toy_win.grabbed.connect(self._toy_grabbed)
+        self.toy_win.dragged.connect(self._toy_dragged)
+        self.toy_win.released.connect(self._toy_released)
         self.clock.clicked.connect(self.toggle_pause)
         self.clock.menu_requested.connect(self.show_menu)
 
         self._make_tray()
         self._refresh_world()
         self._spawn()
+        self.toy_to_corner()
 
         self.frame_timer = QTimer(self, interval=33, timeout=self._frame)
         self.world_timer = QTimer(self, interval=120, timeout=self._refresh_world)
@@ -166,6 +176,8 @@ class MartinTheCatApp(QObject):
         self.world_timer.start()
         self.slow_timer.start()
         self.cat.show()
+        if self.config["toy"]:
+            self.toy_win.show()
 
         if not self.config["welcomed"] and not selftest:
             QTimer.singleShot(1800, lambda: self.say(brain.say("welcome", name=self.config["cat_name"]), 9))
@@ -225,8 +237,20 @@ class MartinTheCatApp(QObject):
         now = time.monotonic()
         dt, self._last_frame = now - self._last_frame, now
         try:
-            self.sim.look_at(self._gaze_point(now))
+            cursor = self.cursor_pos()
+            self.play.update(dt, self.platforms, cursor)
+            if self.toy.state == "flying":
+                self.toy.update(dt, self._toy_area())
+            if self.play.active and self.play.state != "fetch":
+                self.sim.look_at((self.toy.x, self.toy.y))   # eyes on the toy
+            else:
+                self.sim.look_at(self._gaze_point(now))
             self.sim.update(dt, self.platforms)
+            if self.toy.state == "carried" and self.play.state == "fetch":
+                mx, my = self.play.mouth()
+                self.toy.carry(mx, my + self.toy.r * 0.4)
+            if not self.toy_win.isHidden():
+                self.toy_win.sync(self._toy_area()[3])
             if not self.cat.isHidden():
                 self.cat.sync()
                 if self.bubble.active:
@@ -234,6 +258,57 @@ class MartinTheCatApp(QObject):
                     self.bubble.place(tip, self._area_at(tip))
         except Exception:
             log.exception("frame failed")
+
+    def cursor_pos(self):
+        pos = QCursor.pos()
+        return (pos.x(), pos.y())
+
+    # ---- the toy ------------------------------------------------------------------------
+    def _toy_area(self):
+        """(left, top, right, bottom) of the screen work area the toy is over (same as Martin's floor)."""
+        areas = self.areas or self._screens_areas()
+        a = next((a for a in areas if a.left <= self.toy.x < a.right), None) or \
+            min(areas, key=lambda a: min(abs(a.left - self.toy.x), abs(a.right - self.toy.x)))
+        return (a.left, a.top, a.right, a.bottom)
+
+    def toy_to_corner(self):
+        areas = self.areas or self._screens_areas()
+        prim = QGuiApplication.primaryScreen().geometry()
+        a = next((a for a in areas if a.left <= prim.center().x() < a.right), areas[0])
+        self.toy.place(a.left + self.toy.r * 3, a.bottom)
+        if self.play.active:
+            self.play.stop()
+        self.toy_win.sync(a.bottom)
+
+    def _toy_grabbed(self, pos):
+        self._toy_grab_off = (self.toy.x - pos.x(), self.toy.y - pos.y())
+        self._toy_last = time.monotonic()
+        self.toy.grab()
+        self.toy_win.raise_()
+        self.play.grabbed()
+        self.bubble.dismiss()
+
+    def _toy_dragged(self, pos):
+        now = time.monotonic()
+        self.toy.hold_at(pos.x() + self._toy_grab_off[0], pos.y() + self._toy_grab_off[1], now - self._toy_last)
+        self._toy_last = now
+        self.toy_win.sync(self._toy_area()[3])
+
+    def _toy_released(self, pos):
+        if time.monotonic() - self._toy_last > 0.12:     # held still before letting go: just a drop
+            self.toy.vx = self.toy.vy = 0.0
+        self.toy.throw()
+        self.play.thrown()
+
+    def toggle_toy(self):
+        self.config["toy"] = not self.config["toy"]
+        self.config.save()
+        if self.config["toy"]:
+            self.toy_to_corner()
+            self.toy_win.show()
+        else:
+            self.play.stop()
+            self.toy_win.hide()
 
     def _gaze_point(self, now):
         """Where Martin should look: the mouse pointer, unless it hasn't moved for a while."""
@@ -258,7 +333,7 @@ class MartinTheCatApp(QObject):
             self._minute += 1
             if self._minute % 60 == 0:
                 self.assistant.tick(idle_unload_minutes=20)
-            for w in (self.cat, self.clock, self.bubble):
+            for w in (self.cat, self.clock, self.toy_win, self.bubble):
                 if w.isVisible():
                     winapi.make_topmost(int(w.winId()))
         except Exception:
@@ -767,9 +842,11 @@ class MartinTheCatApp(QObject):
                 self.sim.wake()
 
     def _set_visible(self, on):
-        for w in (self.cat, self.clock) if on else (self.cat, self.clock, self.bubble):
+        for w in (self.cat, self.clock, self.toy_win) if on else (self.cat, self.clock, self.toy_win, self.bubble):
             if on:
                 if w is self.clock and not self.timer.running:
+                    continue
+                if w is self.toy_win and not self.config["toy"]:
                     continue
                 w.show()
             else:
@@ -864,6 +941,11 @@ class MartinTheCatApp(QObject):
             add("Show %s" % name, self.show_cat)
         else:
             add("Hide %s" % name, self.hide_cat)
+        if self.config["toy"]:
+            add("Put the toy back in the corner", self.toy_to_corner)
+            add("Hide the toy", self.toggle_toy)
+        else:
+            add("Show the toy", self.toggle_toy)
         menu.addSeparator()
         add(self.stats_line(), lambda: self.say(self.stats_line()))
         add("Settings…", self.open_settings)
@@ -893,6 +975,8 @@ class MartinTheCatApp(QObject):
             dlg.apply()
             self.sim.set_size(self.config["size"])
             self.cat.resize_for_size()
+            self.toy_win.resize_for(self.config["size"] * 0.11)
+            self.toy_to_corner()
             self.clock.set_scale(self.config["size"] / 150.0)
             if self.timer.running:
                 self._place_clock()

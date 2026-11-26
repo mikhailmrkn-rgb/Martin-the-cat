@@ -2,6 +2,13 @@
 
 Windows may say *"Windows protected your PC"* because the .exe isn't code-signed. Click **More info → Run anyway**.
 
+### What's new in 2.0.2
+- **A toy!** A ball of yarn lies in the corner of the screen.
+  - Pick it up and Martin runs underneath it, stands up and jumps to bat at it.
+  - Throw it and it flies across the desktop, bouncing off the screen edges and the taskbar. Martin chases it, picks it up and carries it back to your mouse pointer.
+  - The tray menu can put the toy back in the corner or hide it.
+- **Smoother head turns.** Martin's head now bends at the neck instead of being cut out, so there's no visible edge. The face turns a little and the eyes follow the pointer too.
+
 ### What's new in 2.0.1
 - **Martin's answers no longer show up twice** in the chat.
 - **Martin's head follows your mouse pointer.** While sitting or lying, the head turns and tilts towards the pointer and the body stays still. If the pointer doesn't move for 15 seconds, Martin looks ahead again.
