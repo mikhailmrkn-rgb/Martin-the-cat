@@ -246,8 +246,8 @@ class SelfTest:
             self._shot_for_log("show %d typing" % n)
         if a.show.active and a.show.typed and not a.keyboard.showing and not getattr(self, "_enter_shot", 0) == n:
             self._enter_shot = n
-            self._shot_for_log("show %d after Enter" % n)
-            QTimer.singleShot(1500, lambda: self._shot_for_log("show %d 1.5 s after Enter" % n))
+            if n == 1:
+                QTimer.singleShot(1200, lambda: self._shot_for_log("show %d 1.2 s after Enter" % n))
         result = self.show_out.get("r")
         found = self.show_found() if result is not None else []
         if result is not None and (found or waited > 90 or time.monotonic() - self.show_done_t > 10):
@@ -270,11 +270,11 @@ class SelfTest:
         try:
             import base64
             from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-            img = QGuiApplication.primaryScreen().grabWindow(0).toImage().scaledToWidth(760, Qt.SmoothTransformation)
+            img = QGuiApplication.primaryScreen().grabWindow(0).toImage().scaledToWidth(440, Qt.SmoothTransformation)
             data = QByteArray()
             buf = QBuffer(data)
             buf.open(QIODevice.WriteOnly)
-            img.save(buf, "JPEG", 55)
+            img.save(buf, "JPEG", 42)
             with open("selftest-shots.txt", "a", encoding="ascii") as f:
                 f.write("SHOT %s|%s\n" % (label.replace("|", "/"), base64.b64encode(bytes(data)).decode("ascii")))
         except Exception:
