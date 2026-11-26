@@ -44,6 +44,18 @@ POSES = {
     "stand": {"photo": "stand", "height": 640, "faces": "front"},
 }
 AVATAR = {"photo": "sit", "box": (590, 460, 1200, 1070)}   # square around the face
+
+# Poses whose head turns towards the mouse pointer. In sprite pixels: `outline` goes
+# around the head and ears (generous outside the cat - that part is see-through anyway),
+# `neck_y` is where fur stays behind the head when it moves, `pivot` is the neck joint.
+HEADS = {
+    "sit": {"outline": [(95, 0), (333, 0), (333, 60), (296, 95), (291, 135), (263, 162), (220, 171),
+                        (180, 163), (160, 140), (155, 100), (142, 80), (95, 45)],
+            "neck_y": 105, "pivot": (220, 178)},
+    "lie": {"outline": [(585, 0), (790, 0), (790, 60), (760, 105), (745, 135), (705, 160), (660, 169),
+                        (630, 151), (617, 115), (612, 95), (590, 40)],
+            "neck_y": 112, "pivot": (680, 186)},
+}
 REFERENCE = "sit"   # best-lit photo: the others are colour-matched to it
 
 
@@ -180,12 +192,56 @@ def ground(img):
     return int(xs.mean()), int(rows[-1])
 
 
+def split_head(out_dir, pose, meta):
+    """Cuts a pose into a body layer (head removed, the gap filled with fur) and a head
+    layer, so the app can turn the head while the body stays still. Drawn together
+    without moving, they give back the original picture."""
+    spec = HEADS[pose]
+    img = np.asarray(Image.open(os.path.join(out_dir, meta[pose]["file"])).convert("RGBA")).copy()
+    h, w = img.shape[:2]
+    mask = np.zeros((h, w), np.uint8)
+    cv2.fillPoly(mask, [np.int32(spec["outline"])], 255)
+    head_a = img[:, :, 3].astype(np.float32) * (mask / 255.0)
+    # body: inside the outline, fur is kept below the neck line (same outline as before) and its
+    # colour is painted in from the fur around it - never from the see-through background
+    alpha = img[:, :, 3]
+    unknown = ((mask > 0) | (alpha < 200)).astype(np.uint8) * 255
+    rgb = cv2.cvtColor(img[:, :, :3], cv2.COLOR_RGB2BGR)
+    filled = cv2.cvtColor(cv2.inpaint(rgb, unknown, 15, cv2.INPAINT_TELEA), cv2.COLOR_BGR2RGB)
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    keep = np.clip((ys - spec["neck_y"]) / 12.0, 0, 1) * np.ones((1, w), np.float32)
+    inside = mask > 0
+    body = img.copy()
+    body[inside, :3] = filled[inside]
+    body_a = alpha.astype(np.float32)
+    body_a[inside] = alpha[inside] * keep[inside]
+    body[:, :, 3] = np.clip(body_a, 0, 255).astype(np.uint8)
+    head = img.copy()
+    head[:, :, 3] = np.clip(head_a, 0, 255).astype(np.uint8)
+    x0, y0, x1, y1 = Image.fromarray(head[:, :, 3]).getbbox()
+    Image.fromarray(body).save(os.path.join(out_dir, pose + "_body.png"), optimize=True)
+    Image.fromarray(head[y0:y1, x0:x1]).save(os.path.join(out_dir, pose + "_head.png"), optimize=True)
+    meta[pose]["head"] = {"body": pose + "_body.png", "head": pose + "_head.png", "x": int(x0), "y": int(y0),
+                          "w": int(x1 - x0), "h": int(y1 - y0), "pivot": list(spec["pivot"])}
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", required=True)
-    ap.add_argument("--photos", required=True)
+    ap.add_argument("--model", help="ISNet ONNX model (not needed with --heads-only)")
+    ap.add_argument("--photos")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--heads-only", action="store_true", help="only (re)make the turning-head layers")
     args = ap.parse_args()
+    if args.heads_only:
+        path = os.path.join(args.out, "cat.json")
+        with open(path) as f:
+            meta = json.load(f)
+        for pose in HEADS:
+            split_head(args.out, pose, meta)
+        with open(path, "w") as f:
+            json.dump(meta, f, indent=1)
+        print("head layers ->", args.out)
+        return
     import onnxruntime as ort
     session = ort.InferenceSession(args.model)
     os.makedirs(args.out, exist_ok=True)
@@ -257,6 +313,8 @@ def main():
     ImageDraw.Draw(mask).ellipse((8, 8, 1016, 1016), fill=255)
     rgb.putalpha(mask.resize((256, 256), Image.LANCZOS))
     rgb.save(os.path.join(args.out, "avatar.png"), optimize=True)
+    for pose in HEADS:
+        split_head(args.out, pose, meta)
     with open(os.path.join(args.out, "cat.json"), "w") as f:
         json.dump(meta, f, indent=1)
     print("done ->", args.out)

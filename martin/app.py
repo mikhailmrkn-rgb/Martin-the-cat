@@ -137,7 +137,11 @@ class MartinTheCatApp(QObject):
                                    self.bridge.event.emit)
         self.reminders = []
         self._answer = ""
-        self._answer_dirty = False
+        # streamed text is shown at most every 50 ms; the final answer cancels a pending update
+        self._flush_timer = QTimer(self, singleShot=True, interval=50)
+        self._flush_timer.timeout.connect(self._flush_answer)
+        self._answer_final = True
+        self._last_cursor = (None, 0.0)
         self._setup_dialog = None
         self._minute = 0
 
@@ -221,6 +225,7 @@ class MartinTheCatApp(QObject):
         now = time.monotonic()
         dt, self._last_frame = now - self._last_frame, now
         try:
+            self.sim.look_at(self._gaze_point(now))
             self.sim.update(dt, self.platforms)
             if not self.cat.isHidden():
                 self.cat.sync()
@@ -229,6 +234,16 @@ class MartinTheCatApp(QObject):
                     self.bubble.place(tip, self._area_at(tip))
         except Exception:
             log.exception("frame failed")
+
+    def _gaze_point(self, now):
+        """Where Martin should look: the mouse pointer, unless it hasn't moved for a while."""
+        pos = QCursor.pos()
+        p = (pos.x(), pos.y())
+        last, since = self._last_cursor
+        if p != last:
+            self._last_cursor = (p, now)
+            return p
+        return p if now - since < 15 else None
 
     def _area_at(self, pt):
         s = QGuiApplication.screenAt(pt.toPoint()) or QGuiApplication.primaryScreen()
@@ -372,21 +387,24 @@ class MartinTheCatApp(QObject):
                 self.bubble.say("", typing=True)
         elif kind == "delta":
             self._answer = data
-            if not self._answer_dirty:
-                self._answer_dirty = True
-                QTimer.singleShot(50, self._flush_answer)
+            self._answer_final = False
+            if not self._flush_timer.isActive():
+                self._flush_timer.start()
         elif kind == "tool":
             name, args = data
             self.chat.add_tool(self._describe_tool(name, args))
         elif kind == "done":
             self._answer = data
+            self._flush_timer.stop()
             self._flush_answer(final=True)
         elif kind == "error":
             self.chat.set_status("")
             self.reply("Mrrp… " + str(data))
 
     def _flush_answer(self, final=False):
-        self._answer_dirty = False
+        if self._answer_final and not final:
+            return              # a late streaming update after the answer was finished
+        self._answer_final = final
         if self.chat.isVisible() or not final:
             self.chat.set_answer(self._answer, final)
         if final:

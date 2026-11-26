@@ -149,6 +149,8 @@ class CatSim:
         self.effects = []                # [(kind, start_clock)]
         self.idle_count = 0
         self.happy_until = 0.0
+        self.gaze = None                 # screen point Martin looks at (the mouse pointer), or None
+        self.head = [0.0, 0.0]           # current head turn: yaw (-1 left … 1 right), pitch (-1 up … 1 down)
 
     # ---- sizes ---------------------------------------------------------------
     def set_size(self, size):
@@ -330,6 +332,38 @@ class CatSim:
         self.go_to(target, platform, then=[("face", face), ("swat", on_swat)])
 
     # ---- the frame loop ---------------------------------------------------------------
+    def look_at(self, point):
+        self.gaze = point
+
+    def head_pivot(self, look=None):
+        """Screen position of the neck joint of the current pose (None if the head can't turn)."""
+        look = look or self.look()
+        head = self.meta[look["pose"]].get("head")
+        if head is None:
+            return None
+        m = self.meta[look["pose"]]
+        px, py = head["pivot"]
+        sign = -1 if look["flip"] else 1
+        x = self.x + sign * (px - m["ground_x"]) * self.scale
+        y = self.y + (py - m["ground_y"] + look["hidden"] * m["h"]) * self.scale
+        return x, y
+
+    def _update_head(self, dt):
+        target = (0.0, 0.0)
+        look = self.look()
+        can_look = self.state in ("idle", "peek") and look["pose"] in ("sit", "lie") and \
+            self.meta[look["pose"]].get("head") is not None
+        if can_look and self.gaze is not None:
+            px, py = self.head_pivot(look)
+            face_y = py - 0.25 * self.size        # look from the eyes, not the neck
+            dx, dy = self.gaze[0] - px, self.gaze[1] - face_y
+            if math.hypot(dx, dy) < 9 * self.size:
+                reach = 2.2 * self.size
+                target = (max(-1.0, min(1.0, dx / reach)), max(-1.0, min(1.0, dy / reach)))
+        k = min(1.0, dt * 6.0)
+        self.head[0] += (target[0] - self.head[0]) * k
+        self.head[1] += (target[1] - self.head[1]) * k
+
     def update(self, dt, platforms):
         dt = max(0.0, min(dt, 0.1))
         self.platforms = platforms
@@ -341,6 +375,7 @@ class CatSim:
             if not self._follow_platform():
                 self._fall()
         getattr(self, "_u_" + self.state)(dt)
+        self._update_head(dt)
 
     def _follow_platform(self):
         """Keeps the cat on its platform when the window moves. False if it's gone."""
@@ -613,4 +648,6 @@ class CatSim:
             k = 1 - self.land_t / 0.2
             sy *= 1 - 0.13 * k
             sx *= 1 + 0.09 * k
-        return {"pose": pose, "flip": flip, "sx": sx, "sy": sy, "rot": rot, "lift": lift, "hidden": hidden}
+        head = tuple(self.head) if self.meta[pose].get("head") is not None else None
+        return {"pose": pose, "flip": flip, "sx": sx, "sy": sy, "rot": rot, "lift": lift, "hidden": hidden,
+                "head": head}

@@ -135,3 +135,46 @@ def test_tool_context_runs_on_the_gui_thread(app):
     assert a.tool_ctx.clipboard("read", "") == "hello"
     assert "Reminder set" in a.add_reminder(5, "stretch")
     assert "youtube" in a.ai_distractions("list", "")
+
+
+def test_a_late_stream_update_does_not_repeat_the_answer(app):
+    """Regression: a streaming refresh that fired after the final answer added it a second time."""
+    import time as _t
+    a = app
+    step(a, 1)
+    a.open_chat()
+    a.chat.add_user("who is harry potter?")
+    a.chat.start_answer()
+    a._ai_event("delta", "Harry Potter is a wizard")
+    a._ai_event("done", "Harry Potter is a wizard in J.K. Rowling's books.")   # before the 50 ms refresh
+    end = _t.monotonic() + 0.3
+    while _t.monotonic() < end:
+        a.qapp_.processEvents()
+        _t.sleep(0.01)
+    answers = [t for k, t in a.chat.entries if k == "martin"]
+    assert answers == ["Harry Potter is a wizard in J.K. Rowling's books."]
+
+
+def test_head_turns_towards_the_pointer(app):
+    a = app
+    step(a, 2)
+    a.sim.plan = []
+    a.sim._enter("idle", "sit")
+    a.sim.wait = 1e9
+    px, py = a.sim.head_pivot()
+    plain = a.cat.grab().toImage()
+    for _ in range(40):
+        a.sim.look_at((px + 400, py - 100))
+        a.sim.update(1 / 30, a.platforms)
+    assert a.sim.head[0] > 0.6 and a.sim.head[1] < 0
+    a.cat.sync()
+    turned = a.cat.grab().toImage()
+    assert turned != plain
+    for _ in range(40):
+        a.sim.look_at((px - 400, py))
+        a.sim.update(1 / 30, a.platforms)
+    assert a.sim.head[0] < -0.6
+    a.sim.go_to(a.sim.x + 300)                   # walking: looks ahead again
+    for _ in range(30):
+        a.sim.update(1 / 30, a.platforms)
+    assert abs(a.sim.head[0]) < 0.1

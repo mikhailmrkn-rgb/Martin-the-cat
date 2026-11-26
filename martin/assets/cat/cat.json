@@ -5,7 +5,19 @@
   "h": 380,
   "ground_x": 180,
   "ground_y": 372,
-  "faces": "front"
+  "faces": "front",
+  "head": {
+   "body": "sit_body.png",
+   "head": "sit_head.png",
+   "x": 126,
+   "y": 6,
+   "w": 191,
+   "h": 166,
+   "pivot": [
+    220,
+    178
+   ]
+  }
  },
  "doze": {
   "file": "doze.png",
@@ -21,7 +33,19 @@
   "h": 290,
   "ground_x": 500,
   "ground_y": 282,
-  "faces": "right"
+  "faces": "right",
+  "head": {
+   "body": "lie_body.png",
+   "head": "lie_head.png",
+   "x": 587,
+   "y": 6,
+   "w": 187,
+   "h": 164,
+   "pivot": [
+    680,
+    186
+   ]
+  }
  },
  "walk": {
   "file": "walk.png",

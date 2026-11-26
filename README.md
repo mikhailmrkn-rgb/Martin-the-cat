@@ -28,6 +28,7 @@ Get **`Martin the Cat.exe`** from the [**Releases**](../../releases/latest) page
 | **Right-click** (or the tray icon) | Focus / break / stop, *Call Martin here*, *Nap time*, *Hide*, today's stats, Settings |
 | **Focus session** | A small clock counts down on the taskbar while Martin naps beside it. Click the clock to pause it. When it ends there's a chime and a 5-minute break starts. |
 | **Distractions** | During focus, if the window in front is YouTube, Instagram, TikTok, Reddit, X, Facebook, Netflix, Twitch… Martin runs over and minimizes it. You can change the list, or have Martin *just tell you off* instead. |
+| **Watching you** | While sitting or lying, Martin's head turns and tilts towards your mouse pointer; the body stays still. |
 | **Free time** | Martin sits, wanders, explores your windows, peeks over the taskbar edge and dozes off. If you're away for 4 minutes Martin naps. Martin hides while a full-screen game or video is playing. |
 
 Things you can type: `help me focus`, `focus 50`, `study for an hour`, `break`, `pause`, `resume`, `stop`, `how long left`, `stats`, `block reddit`, `unblock youtube`, `block discord.exe`, `what's blocked`, `nap`, `wake up`, `come here`, `your name is Mochi`. Some Russian phrases work too (`помоги сосредоточиться 40 минут`, `перерыв`, `стоп`).

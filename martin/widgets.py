@@ -47,8 +47,15 @@ class CatWindow(QWidget):
         self.setWindowTitle("Martin the Cat")
         self.sim = sim
         self.sprites = {}
+        self.layers = {}      # pose -> (body without head, head): for turning the head
         for pose in sim.meta:
             self.sprites[pose] = QPixmap(os.path.join(sprite_dir, sim.meta[pose]["file"]))
+            head = sim.meta[pose].get("head")
+            if head:
+                body_pm = QPixmap(os.path.join(sprite_dir, head["body"]))
+                head_pm = QPixmap(os.path.join(sprite_dir, head["head"]))
+                if not body_pm.isNull() and not head_pm.isNull():
+                    self.layers[pose] = (body_pm, head_pm)
         self._cache = {}
         self._press = None
         self._drag = False
@@ -80,13 +87,18 @@ class CatWindow(QWidget):
         h *= (1 - look["hidden"])
         return QPointF(self.sim.x, self.sim.y - h * look["sy"] - look["lift"] + 4)
 
-    def _pixmap(self, pose):
+    def _pixmap(self, pose, layer=None):
+        """The pose's picture (or its "body"/"head" layer) scaled for the screen, cached."""
         dpr = self.devicePixelRatioF() or 1.0
-        key = (pose, round(self.sim.scale, 4), dpr)
+        key = (pose, layer, round(self.sim.scale, 4), dpr)
         pm = self._cache.get(key)
         if pm is None:
-            w, h = self.sim.dims(pose)
-            src = self.sprites[pose]
+            if layer is None:
+                src = self.sprites[pose]
+                w, h = self.sim.dims(pose)
+            else:
+                src = self.layers[pose][0 if layer == "body" else 1]
+                w, h = src.width() * self.sim.scale, src.height() * self.sim.scale
             pm = src.scaled(QSize(max(1, round(w * dpr)), max(1, round(h * dpr))),
                             Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             pm.setDevicePixelRatio(dpr)
@@ -127,12 +139,33 @@ class CatWindow(QWidget):
         p.rotate(look["rot"])
         p.scale(-look["sx"] if look["flip"] else look["sx"], look["sy"])
         target = QRectF(-gx, -gy + hidden * h, w, h)
-        pm = self._pixmap(pose)
-        p.drawPixmap(target, pm, QRectF(pm.rect()))
+        yaw, pitch = look["head"] or (0.0, 0.0)
+        if pose in self.layers and (abs(yaw) > 0.01 or abs(pitch) > 0.01):
+            self._draw_turned_head(p, pose, target, -yaw if look["flip"] else yaw, pitch)
+        else:
+            pm = self._pixmap(pose)
+            p.drawPixmap(target, pm, QRectF(pm.rect()))
         p.restore()
 
         self._draw_effects(p, ax, ay - h * look["sy"] * (1 - hidden), w)
         p.end()
+
+    def _draw_turned_head(self, p, pose, target, yaw, pitch):
+        """Body stays still; the head tilts around the neck and leans towards where Martin looks."""
+        s = self.sim.scale
+        info = self.sim.meta[pose]["head"]
+        body = self._pixmap(pose, "body")
+        p.drawPixmap(target, body, QRectF(body.rect()))
+        head = self._pixmap(pose, "head")
+        px = target.left() + info["pivot"][0] * s
+        py = target.top() + info["pivot"][1] * s
+        p.save()
+        p.translate(px + yaw * 0.035 * info["w"] * s, py + pitch * 0.03 * info["h"] * s)
+        p.rotate(yaw * 9.0)
+        p.translate(-px, -py)
+        p.drawPixmap(QRectF(target.left() + info["x"] * s, target.top() + info["y"] * s,
+                            info["w"] * s, info["h"] * s), head, QRectF(head.rect()))
+        p.restore()
 
     def _draw_effects(self, p, ax, top, w):
         sim = self.sim
@@ -455,6 +488,8 @@ class ChatBox(QWidget):
 
     def set_answer(self, text, final=False):
         """Shows Martin's answer so far (it streams in)."""
+        if not self._answer_open and not final and self.entries and self.entries[-1] == ("martin", text):
+            return              # already shown in full
         if not self._answer_open:
             self.entries.append(("martin", ""))
             self._answer_open = True
