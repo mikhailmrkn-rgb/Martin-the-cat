@@ -60,7 +60,7 @@ You need Windows 10 or 11 and Python 3.10+.
 
 ## Making a release
 
-Push a version tag (`git tag v1.1.0 && git push origin v1.1.0`). GitHub runs the tests, builds the .exe, self-tests it and publishes a release with the .exe attached. The text at the top of the release comes from [`docs/release-notes.md`](docs/release-notes.md).
+Change `__version__` in [`martin/__init__.py`](martin/__init__.py) (e.g. to `"1.1.0"`) and push to `main`. GitHub runs the tests, builds the .exe and self-tests it. If the version has no release yet, it then publishes release `v1.1.0` with the .exe attached. Pushing a `v*` tag yourself works too. The text at the top of the release comes from [`docs/release-notes.md`](docs/release-notes.md).
 
 ## Tests
 
