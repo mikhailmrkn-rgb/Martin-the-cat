@@ -87,6 +87,8 @@ def test_commands_and_rendering(app):
                         ("nap", lambda: a.sim.state == "sleep"),
                         ("wake up", lambda: a.sim.state != "sleep")]:
         a.on_message(text)
+        if text == "nap":
+            step(a, 3)       # mid-jump, the nap starts once the cat has landed
         assert check(), text
         assert a.bubble.text
     a.on_message("what is the airspeed of a swallow")   # no API key: a friendly fallback
