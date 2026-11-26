@@ -263,3 +263,82 @@ def test_martin_writes_pdfs(app, tmp_path):
     out = tools.execute("create_file", {"file_type": "pdf", "name": "Report", "content": "# Hi"}, a.tool_ctx)
     assert out.startswith("Made %s" % (tmp_path / "Report.pdf")) and a.chat.entries[-1] == ("made", str(
         tmp_path / "Report.pdf"))
+
+
+def _fake_start_menu(monkeypatch, state):
+    """A pretend Windows for the show: Win opens Start search, typing goes there, Enter launches."""
+    from martin import winapi
+    from martin.ai import tools
+    monkeypatch.setattr(winapi, "IS_WINDOWS", True)
+    monkeypatch.setattr(tools, "installed_apps", lambda: [("Spotify", "SpotifyAB.SpotifyMusic!Spotify")])
+    monkeypatch.setattr(winapi, "start_button_rect", lambda: ((0, 852, 48, 900), "test"))
+    monkeypatch.setattr(winapi, "browser_windows", lambda: [])
+    monkeypatch.setattr(winapi, "make_topmost", lambda hwnd: None)
+
+    def send_key(vk, *mods):
+        state["keys"].append(vk)
+        if vk == winapi.VK_LWIN:
+            state["fg"] = (1, "Windows.UI.Core.CoreWindow", "searchhost.exe", (500, 300, 1100, 852))
+        elif vk == winapi.VK_RETURN and state["fg"]:
+            state["launched"] = state["typed"]
+            state["fg"] = (2, "Chrome_WidgetWin_1", "spotify.exe", (0, 0, 900, 700))
+    monkeypatch.setattr(winapi, "send_key", send_key)
+    monkeypatch.setattr(winapi, "type_text", lambda t: state.update(typed=state["typed"] + t))
+    monkeypatch.setattr(winapi, "foreground_raw", lambda: state["fg"])
+    monkeypatch.setattr(winapi, "start_menu_open",
+                        lambda: bool(state["fg"]) and state["fg"][2] in winapi.START_PROCESSES)
+
+
+def _run_tool(a, name, args, seconds=30, each=None):
+    import threading
+    import time as _t
+    from martin.ai import tools
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=tools.execute(name, args, a.tool_ctx)))
+    t.start()
+    end = _t.monotonic() + seconds
+    while t.is_alive() and _t.monotonic() < end:
+        a._last_frame = _t.monotonic() - 1 / 30          # 30 frames a second of Martin's time, fast
+        a.qapp_.processEvents()
+        a._frame()
+        if each:
+            each()
+    t.join(1)
+    return out.get("r")
+
+
+def test_martin_opens_an_app_by_pressing_start_and_typing(app, monkeypatch):
+    a = app
+    state = {"fg": None, "typed": "", "keys": []}
+    _fake_start_menu(monkeypatch, state)
+    step(a, 1)
+    seen = {}
+
+    def watch():
+        if a.keyboard.isVisible() and len(a.show.typed) == 4 and "shot" not in seen:
+            seen["shot"] = a.keyboard.grab().toImage()
+            seen["gaze"] = a.sim.gaze
+    result = _run_tool(a, "open_app", {"name": "spotify"}, each=watch)
+    assert result == "Opened Spotify (Martin pressed the Start button and typed “Spotify”)."
+    assert state["launched"] == "Spotify" and state["keys"][0] == 0x5B and state["keys"][-1] == 0x0D
+    assert seen["gaze"] == a.keyboard.board_center()           # Martin watched the paw type
+    img = seen["shot"]
+    assert img.width() > 300 and any(img.pixelColor(x, img.height() // 3).alpha() > 200
+                                     for x in range(0, img.width(), 5))
+    assert not a.show.active and not a.sim.playing
+    for _ in range(40):
+        a._last_frame -= 1 / 30
+        a._frame()
+    assert a.keyboard.isHidden()
+
+
+def test_quick_way_when_turned_off(app, monkeypatch):
+    from martin.ai import tools
+    a = app
+    state = {"fg": None, "typed": "", "keys": []}
+    _fake_start_menu(monkeypatch, state)
+    a.config["show_actions"] = False
+    started = []
+    monkeypatch.setattr(tools.subprocess, "Popen", lambda cmd, **k: started.append(cmd))
+    assert _run_tool(a, "open_app", {"name": "spotify"}) == "Opened Spotify."
+    assert started == [["explorer.exe", "shell:AppsFolder\\SpotifyAB.SpotifyMusic!Spotify"]] and state["keys"] == []

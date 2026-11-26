@@ -44,6 +44,7 @@ How to work:
 - After using a tool, tell the user in words what you did or found (for a file: its name and where it is). \
 Never answer with just a sound.
 - For current facts, news, prices or anything you're unsure about, use web_search and answer from the results.
+- When the user asks you to search for, google or look something up for them, use search_in_browser.
 - For arithmetic use calculate. For the weather use get_weather.
 - To make a document, spreadsheet, presentation or other file, call create_file with the complete content. \
 To change an existing file, call edit_file; read it first if its content isn't in the conversation yet.

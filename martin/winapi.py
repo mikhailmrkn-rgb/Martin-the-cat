@@ -489,3 +489,185 @@ def uptime_hours():
         return None
     kernel32.GetTickCount64.restype = ctypes.c_uint64
     return kernel32.GetTickCount64() / 3_600_000
+
+
+# ---- pressing buttons and typing like a person ----------------------------------------------------
+START_PROCESSES = {"startmenuexperiencehost.exe", "searchhost.exe", "searchapp.exe", "searchui.exe",
+                   "shellexperiencehost.exe"}
+BROWSERS = {"chrome.exe": "Google Chrome", "msedge.exe": "Microsoft Edge", "firefox.exe": "Firefox",
+            "brave.exe": "Brave", "opera.exe": "Opera", "vivaldi.exe": "Vivaldi", "arc.exe": "Arc",
+            "librewolf.exe": "LibreWolf", "waterfox.exe": "Waterfox", "yandex.exe": "Yandex Browser",
+            "browser.exe": "Yandex Browser", "zen.exe": "Zen Browser", "floorp.exe": "Floorp"}
+VK_RETURN, VK_ESCAPE, VK_LWIN, VK_CONTROL, VK_BACK = 0x0D, 0x1B, 0x5B, 0x11, 0x08
+
+if IS_WINDOWS:
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD),
+                    ("dwExtraInfo", ctypes.c_size_t)]
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD),
+                    ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wt.DWORD), ("u", _INPUTUNION)]
+
+    user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    user32.FindWindowW.restype = wt.HWND
+    user32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+    user32.FindWindowExW.restype = wt.HWND
+
+
+def _send(events):
+    """events: [(vk, scan, flags)] -> one SendInput call."""
+    arr = (INPUT * len(events))()
+    for i, (vk, scan, flags) in enumerate(events):
+        arr[i].type = 1                                   # INPUT_KEYBOARD
+        arr[i].u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+    return user32.SendInput(len(events), arr, ctypes.sizeof(INPUT)) == len(events)
+
+
+def type_text(text):
+    """Types text into whatever has the keyboard focus (as Unicode, so any language works)."""
+    if not IS_WINDOWS:
+        return False
+    events = []
+    data = str(text).encode("utf-16-le")
+    for i in range(0, len(data), 2):
+        unit = int.from_bytes(data[i:i + 2], "little")
+        events += [(0, unit, 0x4), (0, unit, 0x4 | 0x2)]   # KEYEVENTF_UNICODE, + KEYUP
+    return _send(events) if events else True
+
+
+def send_key(vk, *mods):
+    """Presses a key with modifiers, e.g. send_key(ord('T'), VK_CONTROL)."""
+    if not IS_WINDOWS:
+        return False
+    ext = 0x1 if vk in (VK_LWIN, 0x5C, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x22, 0x25, 0x26, 0x27, 0x28) else 0
+    down = [(m, 0, 0x1 if m == VK_LWIN else 0) for m in mods] + [(vk, 0, ext)]
+    up = [(vk, 0, ext | 0x2)] + [(m, 0, (0x1 if m == VK_LWIN else 0) | 0x2) for m in reversed(mods)]
+    return _send(down + up)
+
+
+def foreground_raw():
+    """(hwnd, class name, process, rect) of the window with the keyboard focus - any window,
+    the Start menu too. None if there's none."""
+    if not IS_WINDOWS:
+        return None
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    try:
+        return int(hwnd), _class(hwnd), _process(_pid(hwnd)), _frame(hwnd)
+    except Exception:
+        return None
+
+
+def start_menu_open():
+    fg = foreground_raw()
+    return bool(fg and fg[2] in START_PROCESSES)
+
+
+def taskbar_rect():
+    if not IS_WINDOWS:
+        return None
+    tray = user32.FindWindowW("Shell_TrayWnd", None)
+    return _frame(tray) if tray else None
+
+
+_START_PS = r"""
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$A = [System.Windows.Automation.AutomationElement]
+$tb = $A::FromHandle([IntPtr]%d)
+$c = New-Object System.Windows.Automation.OrCondition(
+  (New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, 'StartButton')),
+  (New-Object System.Windows.Automation.PropertyCondition($A::ClassNameProperty, 'Start')))
+$e = $tb.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+if ($e) { $r = $e.Current.BoundingRectangle; '{0} {1} {2} {3}' -f [int]$r.Left, [int]$r.Top, [int]$r.Right, [int]$r.Bottom }
+"""
+_start_cache = {}
+
+
+def start_button_rect():
+    """Where the Start button is, in physical pixels: (rect, how it was found). Asks Windows'
+    UI Automation (works on Windows 10 and 11, wherever the button is); falls back to the
+    taskbar's Start window, then to where Windows puts it by default. Cached per taskbar place."""
+    if not IS_WINDOWS:
+        return None, "not Windows"
+    tray = user32.FindWindowW("Shell_TrayWnd", None)
+    bar = _frame(tray) if tray else None
+    if not bar:
+        return None, "no taskbar"
+    if bar in _start_cache:
+        return _start_cache[bar]
+    found = None
+    try:
+        import subprocess
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _START_PS % int(tray)],
+                             capture_output=True, timeout=20, creationflags=0x08000000).stdout
+        nums = [int(n) for n in out.decode("ascii", "replace").split()[:4]]
+        if len(nums) == 4 and nums[2] > nums[0] and nums[3] > nums[1]:
+            found = (tuple(nums), "ui automation")
+    except Exception:
+        pass
+    if found is None:
+        h = user32.FindWindowExW(tray, None, "Start", None)
+        r = _frame(h) if h and user32.IsWindowVisible(h) else None
+        if r and r[2] - r[0] > 8 and bar[0] <= r[0] and r[2] <= bar[2]:
+            found = (r, "start window")
+    if found is None:
+        h = bar[3] - bar[1]
+        if sys.getwindowsversion().build >= 22000 and _taskbar_centered():
+            cx = (bar[0] + bar[2]) // 2 - 4 * h        # a guess: the first of the centred icons
+        else:
+            cx = bar[0] + h // 2
+        found = ((cx - h // 2, bar[1], cx + h // 2, bar[3]), "guess")
+    _start_cache[bar] = found
+    return found
+
+
+def _taskbar_centered():
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced") as k:
+            return winreg.QueryValueEx(k, "TaskbarAl")[0] != 0
+    except OSError:
+        return True            # Windows 11 centres the taskbar unless it's been changed
+
+
+def browser_windows():
+    """Open browser windows, front-most first."""
+    return [w for w in list_windows() if w.process in BROWSERS]
+
+
+def default_browser():
+    """(name to type in Start, program file) of the default web browser, or None."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations"
+                                                      r"\UrlAssociations\https\UserChoice") as k:
+            prog = winreg.QueryValueEx(k, "ProgId")[0].lower()
+    except OSError:
+        return "Microsoft Edge", "msedge.exe"
+    for key, exe in (("chrome", "chrome.exe"), ("msedge", "msedge.exe"), ("firefox", "firefox.exe"),
+                     ("brave", "brave.exe"), ("opera", "opera.exe"), ("vivaldi", "vivaldi.exe"),
+                     ("yandex", "browser.exe"), ("librewolf", "librewolf.exe"), ("waterfox", "waterfox.exe"),
+                     ("zen", "zen.exe"), ("floorp", "floorp.exe"), ("arc", "arc.exe")):
+        if key in prog:
+            return BROWSERS[exe], exe
+    return None
+
+
+def close_window(hwnd):
+    if IS_WINDOWS and hwnd:
+        user32.PostMessageW(wt.HWND(hwnd), 0x0010, 0, 0)

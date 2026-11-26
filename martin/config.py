@@ -31,6 +31,7 @@ DEFAULTS = {
     "stats": {},                 # "YYYY-MM-DD" -> {"focus_minutes", "sessions", "blocked"}
     "welcomed": False,
     "toy": True,                 # Martin's ball of yarn in the corner of the screen
+    "show_actions": True,        # Martin opens apps and web pages by pressing the buttons and typing
 }
 
 
@@ -86,6 +87,7 @@ class Config:
         d["use_gpu"] = bool(d.get("use_gpu", True))
         d["allow_commands"] = bool(d.get("allow_commands", True))
         d["toy"] = bool(d.get("toy", True))
+        d["show_actions"] = bool(d.get("show_actions", True))
         if not isinstance(d.get("stats"), dict):
             d["stats"] = {}
 

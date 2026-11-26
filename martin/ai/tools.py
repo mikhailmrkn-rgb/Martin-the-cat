@@ -84,6 +84,9 @@ class ToolContext:
     def file_made(self, path):            # tells the app (it shows a link in the chat)
         pass
 
+    def show(self, kind, text):           # Martin presses the buttons and types it himself (see show.py);
+        return None                       # returns what he did, or None: do it the quick way
+
 
 class WithImages(str):
     """A tool result that also shows the model pictures (a list of file paths)."""
@@ -217,6 +220,10 @@ _ALIASES = {
     "wi-fi": "ms-settings:network-wifi", "sound settings": "ms-settings:sound", "display settings": "ms-settings:display",
     "windows update": "ms-settings:windowsupdate",
 }
+# what to type into Start search for the names above (when it's not the name itself)
+_START_NAMES = {"calc": "calculator", "cmd": "command prompt", "explorer": "file explorer",
+                "files": "file explorer", "store": "microsoft store", "alarms": "clock", "wifi": "wi-fi",
+                "windows settings": "settings", "sound settings": "sound", "display settings": "display"}
 _apps_cache = {"t": 0.0, "apps": []}
 
 
@@ -265,10 +272,16 @@ def _open_app(ctx, name):
     if not winapi.IS_WINDOWS:
         return "error: opening apps only works on Windows"
     if key in _ALIASES:
+        how = ctx.show("start", _START_NAMES.get(key, key))
+        if how:
+            return "Opened %s (%s)." % (name, how)
         os.startfile(_ALIASES[key])
         return "Opened %s." % name
     match = best_app(key, installed_apps())
     if match:
+        how = ctx.show("start", match[0])
+        if how:
+            return "Opened %s (%s)." % (match[0], how)
         subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + match[1]])
         return "Opened %s." % match[0]
     try:
@@ -290,8 +303,25 @@ def _open_website(ctx, url):
         if re.match(r"^[a-z]+:", url, re.I):
             return "error: only http(s) web addresses can be opened"
         url = "https://" + url
+    how = ctx.show("browser", re.sub(r"^https://(www\.)?|/$", "", url, flags=re.I))
+    if how:
+        return "Opened %s in the browser (%s)." % (url, how)
     webbrowser.open(url)
     return "Opened %s in the browser." % url
+
+
+@tool("search_in_browser", "Search the web in the user's browser, so they see the results - when the user asks "
+      "you to search for, google or look something up for them. (To find facts for your own answer, use "
+      "web_search.)", {"query": {"type": "string", "description": "What to search for."}}, ["query"])
+def _search_in_browser(ctx, query):
+    q = " ".join(str(query).split())[:200]
+    if not q:
+        return "error: say what to search for"
+    how = ctx.show("browser", q)
+    if how:
+        return "Searched for %r in the browser (%s)." % (q, how)
+    webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(q))
+    return "Opened a search for %r in the browser." % q
 
 
 def _ddg(query):
@@ -324,8 +354,8 @@ def _wikipedia(query):
                               s.get("content_urls", {}).get("desktop", {}).get("page", ""))]
 
 
-@tool("web_search", "Search the internet for current information (news, facts, prices, how-tos, opening hours) "
-      "and get the top results to answer from.", {"query": {"type": "string"}}, ["query"], changes=False)
+@tool("web_search", "Look up current information on the internet (news, facts, prices, how-tos, opening hours) "
+      "to answer from. The user doesn't see this search; to show them one, use search_in_browser.", {"query": {"type": "string"}}, ["query"], changes=False)
 def _web_search(ctx, query):
     results = []
     for source in (_ddg, _wikipedia):

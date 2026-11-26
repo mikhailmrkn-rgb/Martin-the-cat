@@ -2,6 +2,12 @@
 
 Windows may say *"Windows protected your PC"* because the .exe isn't code-signed. Click **More info → Run anyway**.
 
+### What's new in 2.2.0
+- **Watch Martin work.** When you ask Martin to open an app, he runs to the Start button, pounces on it and types the app's name into Start search. When you ask for a website or a search, he jumps up to your browser's address bar and types it in a new tab. While he types, a little keyboard pops up and a paw comes up from the bottom of the screen to press the keys, leaving pawprints. It works in Russian too.
+- **New: "search for …" opens the search in your browser**, so you see the results. Martin still looks things up quietly when he needs facts to answer you.
+- It's safe: Martin only types while the Start menu or the browser has the focus. If you click somewhere else, he stops at once and opens it the quick way. Settings can turn the show off.
+- **Martin walks faster** (about 60% quicker) and runs faster when he chases the toy.
+
 ### What's new in 2.1.0
 - **Martin makes documents.** Ask for a Word document, an Excel spreadsheet, a PowerPoint presentation, a PDF, or a text, CSV, HTML or JSON file. Martin writes it, saves it in `Documents\Martin Files` and opens it. Spreadsheets get real formulas, and presentations get speaker notes.
 - **Give Martin files.** Click **📎**, drop files on the chat box, or paste them with **Ctrl+V**. Martin reads Word, Excel, PowerPoint, PDF and text files and can change them: replace text, add paragraphs, rows or slides, delete things, or set spreadsheet cells. The original stays as it was; the result is saved next to it as *"name (edited)"*.

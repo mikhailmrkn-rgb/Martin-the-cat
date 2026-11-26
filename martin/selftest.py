@@ -9,6 +9,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 
 from PySide6.QtCore import QPoint, QTimer
@@ -53,7 +54,7 @@ class SelfTest:
     def start(self):
         self.done = False
         QTimer.singleShot(2500, self.step_windows)
-        QTimer.singleShot(150_000, self._watchdog)
+        QTimer.singleShot(240_000, self._watchdog)
 
     def _watchdog(self):
         if not self.done:
@@ -187,7 +188,7 @@ class SelfTest:
                 self.check("the cat minimized the distracting window", True,
                            detail="after %.1fs%s" % (waited, " (chase started by the test)" if self.forced else ""))
                 self.check("distraction counted", a.config.day()["blocked"] >= 1)
-                return QTimer.singleShot(1500, self.finish)
+                return QTimer.singleShot(1500, self.step_show)
             fg = winapi.foreground_window()
             if waited > 5 and not (fg and fg.hwnd == self.fake.hwnd):
                 winapi.bring_to_front(self.fake.hwnd)
@@ -204,8 +205,58 @@ class SelfTest:
         if waited > 40:
             self.check("the cat minimized the distracting window", False,
                        detail="window found=%s, chasing=%s, state=%s" % (bool(self.fake), a.chasing, a.sim.state))
-            return self.finish()
+            return self.step_show()
         QTimer.singleShot(400, self.poll_fake)
+
+    # 4. Martin opens an app and a web page himself: Start button, keyboard, paw
+    def step_show(self):
+        a = self.app
+        if self.proc:
+            self.proc.kill()
+            self.proc = None
+        a.stop_timer()                      # (no focus session: nothing gets chased now)
+        rect, how = winapi.start_button_rect()
+        self.check("found the Start button", rect is not None and how != "guess", required=False,
+                   detail="%s %s" % (how, rect))
+        self.shows = [("Martin opens Notepad: presses Start and types", "open_app", {"name": "notepad"},
+                       lambda: [w for w in winapi.list_windows() if w.process == "notepad.exe"]),
+                      ("Martin opens a web page: jumps to the address bar and types", "open_website",
+                       {"url": "example.com"},
+                       lambda: [w for w in winapi.browser_windows() if "example" in w.title.lower()])]
+        self.next_show()
+
+    def next_show(self):
+        if not self.shows:
+            return self.finish()
+        self.show_name, tool, args, self.show_found = self.shows.pop(0)
+        self.show_out, self.show_t0, self.show_shot = {}, time.monotonic(), False
+        self.show_done_t = time.monotonic()
+        threading.Thread(target=lambda: self.show_out.update(r=ai_tools.execute(tool, args, self.app.tool_ctx)),
+                         daemon=True).start()
+        QTimer.singleShot(200, self.poll_show)
+
+    def poll_show(self):
+        a = self.app
+        waited = time.monotonic() - self.show_t0
+        if a.keyboard.isVisible() and len(a.show.typed) >= 3 and not self.show_shot:
+            self.show_shot = True
+            n = 2 - len(self.shows)
+            self._screenshot("selftest-typing-%d.png" % n)
+            a.keyboard.grab().save("selftest-keyboard-%d.png" % n)
+        result = self.show_out.get("r")
+        found = self.show_found() if result is not None else []
+        if result is not None and (found or waited > 90 or time.monotonic() - self.show_done_t > 10):
+            self.check(self.show_name, "Martin" in result and bool(found), required=False,
+                       detail="%.0fs; %s; windows=%s" % (waited, result, [w.title for w in found][:3]))
+            for w in found:
+                winapi.close_window(w.hwnd)
+            return QTimer.singleShot(1500, self.next_show)
+        if result is None:
+            self.show_done_t = time.monotonic()
+            if waited > 120:
+                self.check(self.show_name, False, required=False, detail="no result in 120 s")
+                return self.finish()
+        QTimer.singleShot(250, self.poll_show)
 
     # ---- helpers -------------------------------------------------------------------------
     def _screenshot(self, name):

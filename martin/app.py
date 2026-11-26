@@ -22,6 +22,8 @@ from .ai import tools as ai_tools
 from .ai.agent import Assistant
 from .config import APP_NAME, Config, app_dir
 from .focus import BREAK, FOCUS, FocusTimer, fmt_clock, fmt_minutes
+from .keyboard import PawKeyboard, PawStamp
+from .show import Show
 from .sim import Area, CatSim, Platform, compute_platforms, floor_for
 from .toy import Play, ToySim
 from .widgets import CatWindow, ChatBox, SpeechBubble, TimerClock, ToyWindow
@@ -140,6 +142,87 @@ class AppToolContext(ai_tools.ToolContext):
     def file_made(self, path):
         self.app.on_gui(lambda: self.app.chat.add_made(path))
 
+    def show(self, kind, text):
+        """Martin does it on screen: walks to the Start button and types, or types into the
+        browser's address bar. Waits until he's done. None: do it the quick way instead."""
+        app = self.app
+        if not app.config["show_actions"] or not app.can_show():
+            return None
+        start = None
+        if kind == "start" or not winapi.browser_windows():
+            start = winapi.start_button_rect()[0]       # slow the first time (asks UI Automation)
+        done = threading.Event()
+        box = {}
+
+        def finished(result, reason):
+            box.update(result=result, reason=reason)
+            done.set()
+        if not app.on_gui(lambda: app.start_show(kind, text, finished, start)):
+            return None
+        if not done.wait(120):
+            app.on_gui(lambda: app.show.cancel("it took too long"))
+            return None
+        return box.get("result")
+
+
+class ShowEnv:
+    """What a show (Martin pressing buttons and typing) needs from the app and Windows."""
+
+    def __init__(self, app):
+        self.app = app
+
+    @property
+    def keyboard(self):
+        return self.app.keyboard
+
+    def floor_at(self, x):
+        return floor_for(self.app.platforms, x)
+
+    def window_platform(self, hwnd, x):
+        plats = [p for p in self.app.platforms if p.kind == "window" and p.hwnd == hwnd]
+        return next((p for p in plats if p.holds(x)), plats[0] if plats else None)
+
+    def stamp(self, x, y):
+        self.app.stamp_win.stamp(x, y)
+        winapi.make_topmost(int(self.app.stamp_win.winId()))
+
+    def start_open(self):
+        return winapi.start_menu_open()
+
+    def press_start(self):
+        winapi.send_key(winapi.VK_LWIN)
+
+    def type_text(self, text):
+        winapi.type_text(text)
+
+    def send_key(self, vk, *mods):
+        winapi.send_key(vk, *mods)
+
+    def focus_rect(self):
+        fg = winapi.foreground_raw()
+        return self.app.to_logical(fg[3]) if fg and fg[3] else None
+
+    def focused(self, hwnd):
+        fg = winapi.foreground_raw()
+        return bool(fg) and fg[0] == hwnd
+
+    def focused_process(self):
+        fg = winapi.foreground_raw()
+        return fg[2] if fg else None
+
+    def focus(self, hwnd):
+        winapi.window_command(hwnd, "focus")
+
+    def browsers(self):
+        return [(w.hwnd, self.app.to_logical(w.rect), w.process, w.title) for w in winapi.browser_windows()]
+
+    def default_browser(self):
+        found = winapi.default_browser()
+        return found[0] if found else None
+
+    def browser_name(self, process):
+        return winapi.BROWSERS.get(process, "the browser")
+
 
 class MartinTheCatApp(QObject):
     def __init__(self, qapp, selftest=False):
@@ -180,6 +263,9 @@ class MartinTheCatApp(QObject):
         self.clock.set_scale(self.config["size"] / 150.0)
         self.toy = ToySim(radius=self.config["size"] * 0.11)
         self.toy_win = ToyWindow(self.toy)
+        self.keyboard = PawKeyboard()
+        self.stamp_win = PawStamp()
+        self.show = Show(ShowEnv(self), self.sim)
         self.play = Play(self.sim, self.toy, say=lambda text: self.say(text, 2.5), rng=self.rng)
         self._toy_grab_off = (0.0, 0.0)
         self._toy_last = time.monotonic()
@@ -217,6 +303,8 @@ class MartinTheCatApp(QObject):
         self._refresh_world()
         self._spawn()
         self.toy_to_corner()
+        if winapi.IS_WINDOWS:     # finding the Start button takes a second the first time: do it now
+            threading.Thread(target=lambda: winapi.start_button_rect(), daemon=True).start()
 
         self.frame_timer = QTimer(self, interval=33, timeout=self._frame)
         self.world_timer = QTimer(self, interval=120, timeout=self._refresh_world)
@@ -288,13 +376,18 @@ class MartinTheCatApp(QObject):
         try:
             cursor = self.cursor_pos()
             self.play.update(dt, self.platforms, cursor)
+            self.show.update(dt)
             if self.toy.state == "flying":
                 self.toy.update(dt, self._toy_area())
-            if self.play.active and self.play.state != "fetch":
+            if self.show.gaze is not None:
+                self.sim.look_at(self.show.gaze)             # watching the paw type
+            elif self.play.active and self.play.state != "fetch":
                 self.sim.look_at((self.toy.x, self.toy.y))   # eyes on the toy
             else:
                 self.sim.look_at(self._gaze_point(now))
             self.sim.update(dt, self.platforms)
+            self.keyboard.tick(dt)
+            self.stamp_win.tick(dt)
             if self.toy.state == "carried" and self.play.state == "fetch":
                 mx, my = self.play.mouth()
                 self.toy.carry(mx, my + self.toy.r * 0.4)
@@ -382,7 +475,7 @@ class MartinTheCatApp(QObject):
             self._minute += 1
             if self._minute % 60 == 0:
                 self.assistant.tick(idle_unload_minutes=20)
-            for w in (self.cat, self.clock, self.toy_win, self.bubble):
+            for w in (self.cat, self.clock, self.toy_win, self.keyboard, self.bubble):
                 if w.isVisible():
                     winapi.make_topmost(int(w.winId()))
         except Exception:
@@ -479,6 +572,20 @@ class MartinTheCatApp(QObject):
                 "variant": cfg["llama_variant"], "api_key": winapi.unprotect(cfg["api_key"]),
                 "cat_name": cfg["cat_name"], "status": self.status_text()}
 
+    def can_show(self):
+        """Martin can press real buttons and type (Windows only)."""
+        return winapi.IS_WINDOWS
+
+    def start_show(self, kind, text, on_done, start_button=None):
+        """Starts Martin doing it on screen (GUI thread). False if he's busy with another show."""
+        if self.show.active or self.cat.isHidden():
+            return False
+        if self.play.active:
+            self.play.stop()
+        rect = self.to_logical(start_button) if start_button else None
+        self.bubble.dismiss()
+        return self.show.start(kind, text, on_done, start_button=rect)
+
     def can_see(self):
         """Martin can look at pictures (Claude always can; the built-in model needs its picture reader)."""
         return self.config["brain"] == "claude" or ai_models.vision_installed(self.config["model"])
@@ -558,6 +665,7 @@ class MartinTheCatApp(QObject):
                 "media": "pressing %(action)s", "window": "%(action)s window %(target)s",
                 "computer": "%(action)s", "run_powershell": "running a command", "timer": "timer: %(action)s",
                 "set_reminder": "setting a reminder", "distractions": "updating the chase list", "cat": "%(action)s",
+                "search_in_browser": "searching for “%(query)s”",
                 "create_file": "making %(name)s.%(file_type)s", "edit_file": "changing %(path)s",
                 "view_image": "looking at %(path)s", "look_at_screen": "looking at the screen"}
         if "path" in args:

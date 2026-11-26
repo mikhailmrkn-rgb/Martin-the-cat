@@ -159,7 +159,7 @@ class CatSim:
     def set_size(self, size):
         self.size = float(size)
         self.scale = self.size / float(self.meta["sit"]["h"])
-        self.speed = 0.62 * self.size
+        self.speed = 1.0 * self.size          # walking: a body length a second
 
     def dims(self, pose=None):
         m = self.meta[pose or self.pose]
@@ -417,7 +417,7 @@ class CatSim:
         if self.platform is None or self.target_x is None:
             self._arrive()
             return
-        step = self.speed * (2.4 if self.run else 1.0) * dt
+        step = self.speed * (2.1 if self.run else 1.0) * dt
         d = self.target_x - self.x
         if abs(d) <= step:
             self.x = self.target_x

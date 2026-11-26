@@ -91,6 +91,11 @@ class SettingsDialog(QDialog):
         self.commands = QCheckBox("Let Martin run PowerShell commands (asks you every time)")
         self.commands.setChecked(config["allow_commands"])
         form.addRow("", self.commands)
+        self.show_actions = QCheckBox("Martin opens apps and websites by pressing the buttons and typing")
+        self.show_actions.setToolTip("He walks to the Start button or jumps up to the browser's address bar and "
+                                     "types on a little keyboard. Untick it to open things instantly.")
+        self.show_actions.setChecked(config["show_actions"])
+        form.addRow("", self.show_actions)
         self.key = QLineEdit(winapi.unprotect(config["api_key"]))
         self.key.setEchoMode(QLineEdit.Password)
         self.key.setPlaceholderText("only for the Claude brain - sk-ant-…")
@@ -123,4 +128,5 @@ class SettingsDialog(QDialog):
         c["brain"] = self.brain.currentData()
         c["use_gpu"] = self.gpu.isChecked()
         c["allow_commands"] = self.commands.isChecked()
+        c["show_actions"] = self.show_actions.isChecked()
         c.save()
