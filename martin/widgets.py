@@ -683,7 +683,8 @@ class ChatBox(QWidget):
             if img.isNull():
                 return False
             os.makedirs(self.paste_folder, exist_ok=True)
-            path = os.path.join(self.paste_folder, "pasted %s.png" % time.strftime("%Y-%m-%d %H%M%S"))
+            path = os.path.join(self.paste_folder, "pasted %s-%03d.png" % (time.strftime("%Y-%m-%d %H%M%S"),
+                                                                          int(time.time() * 1000) % 1000))
             if img.save(path):
                 return self.add_attachments([path]) > 0
         return False
