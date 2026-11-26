@@ -20,18 +20,20 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import urllib.parse
 import urllib.request
 import webbrowser
-import zipfile
 from dataclasses import dataclass
 from typing import Callable
 
 from .. import winapi
+from . import office
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MartinTheCat/1.0"
-MAX_RESULT = 4000
+MAX_RESULT = 8000
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
 RISKY_EXT = {".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
              ".scr", ".hta", ".jar", ".reg", ".lnk", ".pif", ".cpl", ".msc"}
 
@@ -40,6 +42,7 @@ class ToolContext:
     """What the tools need from the app. The real app implements every method;
     the tests and the self-test use a recording fake."""
     dry_run = False            # True: tools that change things only describe what they'd do
+    real_tools = ()            # ...except these, which really run (the self-test's file tools, in a temp folder)
     allow_commands = True      # the user lets Martin run PowerShell (always with a yes/no first)
 
     def confirm(self, question):          # ask the user; True if they said yes
@@ -62,6 +65,33 @@ class ToolContext:
 
     def cat(self, action):
         return ""
+
+    def files_folder(self):               # where new documents go
+        return os.path.join(winapi.known_folder("documents") or os.path.expanduser("~"), "Martin Files")
+
+    def backups_folder(self):             # copies of originals before Martin overwrites them
+        return os.path.join(tempfile.gettempdir(), "Martin the Cat backups")
+
+    def open_file(self, path):            # show a made or changed file to the user
+        if winapi.IS_WINDOWS:
+            os.startfile(path)
+            return True
+        return False
+
+    def make_pdf(self, markdown, path):   # the app does this with Qt
+        raise ValueError("making PDFs needs the app")
+
+    def file_made(self, path):            # tells the app (it shows a link in the chat)
+        pass
+
+
+class WithImages(str):
+    """A tool result that also shows the model pictures (a list of file paths)."""
+
+    def __new__(cls, text, images):
+        obj = super().__new__(cls, text)
+        obj.images = list(images)
+        return obj
 
 
 @dataclass
@@ -108,16 +138,21 @@ def execute(name, args, ctx):
     missing = [r for r in t.required if args.get(r) in (None, "")]
     if missing:
         return "error: missing " + ", ".join(missing)
-    if ctx.dry_run and t.changes:
+    if ctx.dry_run and t.changes and name not in ctx.real_tools:
         return "(dry run) %s(%s) would run now" % (name, json.dumps(args, ensure_ascii=False))
     try:
         out = t.run(ctx, **{k: v for k, v in args.items() if k in t.params})
     except TypeError as e:
         return "error: bad arguments (%s)" % e
+    except PermissionError as e:
+        return "error: %s is open in another program or protected - close it and try again" % (
+            e.filename or "the file")
     except Exception as e:   # a tool failing must not break the conversation
         return "error: %s" % e
+    images = getattr(out, "images", None)
     out = str(out if out is not None else "done")
-    return out if len(out) <= MAX_RESULT else out[:MAX_RESULT] + " …(cut)"
+    out = out if len(out) <= MAX_RESULT else out[:MAX_RESULT] + " …(cut)"
+    return WithImages(out, images) if images else out
 
 
 def _int(v, default=None, lo=None, hi=None):
@@ -462,31 +497,16 @@ def _size(n):
         n /= 1024.0
 
 
-@tool("read_file", "Read the text of a file (txt, md, csv, code, json, docx …) to summarise or answer questions.",
+@tool("read_file", "Read a file to summarise it or answer questions about it: Word (docx), Excel (xlsx), "
+      "PowerPoint (pptx), PDF, txt, md, csv, json, code… Pictures are shown to you.",
       {"path": {"type": "string"}}, ["path"], changes=False)
 def _read_file(ctx, path):
     full = resolve_path(path)
     if not os.path.isfile(full):
         return "error: %s isn't a file" % full
-    ext = os.path.splitext(full)[1].lower()
-    if ext == ".docx":
-        with zipfile.ZipFile(full) as z:
-            xml = z.read("word/document.xml").decode("utf-8", "replace")
-        text = re.sub(r"<w:p[ >].*?</w:p>", lambda m: re.sub(r"<[^>]+>", "", m.group(0)) + "\n", xml, flags=re.S)
-        text = html.unescape(re.sub(r"<[^>]+>", "", text))
-    else:
-        with open(full, "rb") as f:
-            raw = f.read(200_000)
-        if b"\x00" in raw[:4000]:
-            return "error: that's not a text file"
-        for enc in ("utf-8-sig", "cp1251", "latin-1"):
-            try:
-                text = raw.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-    text = text.strip()
-    return text[:3500] + ("\n…(the rest is cut)" if len(text) > 3500 else "")
+    if os.path.splitext(full)[1].lower() in IMAGE_EXT:
+        return _view_image(ctx, full)
+    return office.read(full).strip() or "(the file is empty)"
 
 
 @tool("write_note", "Save a note or any text the user wants to keep as a .txt file in Documents\\Martin Notes.",
@@ -501,6 +521,147 @@ def _write_note(ctx, title, text):
     with open(path, "w", encoding="utf-8") as f:
         f.write(str(text))
     return "Saved the note to %s." % path
+
+
+# ---- documents and pictures ------------------------------------------------------------------
+DOC_TYPES = ["docx", "xlsx", "pptx", "pdf", "txt", "md", "csv", "html", "json"]
+_TYPE_WORDS = {"word": "docx", "doc": "docx", "document": "docx", "excel": "xlsx", "xls": "xlsx",
+               "spreadsheet": "xlsx", "powerpoint": "pptx", "ppt": "pptx", "presentation": "pptx",
+               "slides": "pptx", "markdown": "md", "text": "txt", "htm": "html", "web page": "html"}
+CONTENT_HELP = ("docx, pdf, md, html: Markdown (# Heading, ## Subheading, - bullet, 1. numbered, **bold**, "
+                "| table | rows |). pptx: one block per slide, slides separated by a line with just ---; each slide "
+                "starts with '# Slide title', then '- ' points (two spaces before '- ' for a sub-point) and an "
+                "optional 'Notes: …' line for speaker notes. xlsx, csv: one row per line, cells separated by commas, "
+                "the first row is the headers, =SUM(B2:B9) style cells are formulas, a line '## Sheet name' starts "
+                "another sheet.")
+
+
+def _as_text(content, kind):
+    """The model sometimes sends rows or slides as JSON lists: turn them into the text format."""
+    if isinstance(content, str):
+        return content
+    if kind == "json":
+        return json.dumps(content, ensure_ascii=False, indent=2)
+    if isinstance(content, dict):
+        content = [content]
+    if isinstance(content, list):
+        if kind in ("xlsx", "csv"):
+            def cell(c):
+                c = "" if c is None else str(c)
+                return '"%s"' % c.replace('"', '""') if ("," in c and not c.startswith("=")) else c
+            return "\n".join(",".join(cell(c) for c in r) if isinstance(r, (list, tuple)) else
+                             ",".join(cell(v) for v in r.values()) if isinstance(r, dict) else str(r)
+                             for r in content)
+        sep = "\n---\n" if kind == "pptx" else "\n"
+        return sep.join(str(x) if not isinstance(x, dict) else "\n".join(str(v) for v in x.values())
+                        for x in content)
+    return str(content)
+
+
+@tool("create_file", "Make a new file and open it for the user: a Word document (docx), Excel spreadsheet (xlsx), "
+      "PowerPoint presentation (pptx), PDF, or a txt/md/csv/html/json file. It's saved in Documents\\Martin Files "
+      "unless you give a folder. Write the complete, finished content (no placeholders). How to write content - "
+      + CONTENT_HELP,
+      {"file_type": {"type": "string", "enum": DOC_TYPES},
+       "name": {"type": "string", "description": "File name without the extension, e.g. 'Shopping list'."},
+       "content": {"type": "string", "description": "Everything that goes in the file, written as described above."},
+       "folder": {"type": "string", "description": "Optional: desktop, documents, downloads, or a full folder path."},
+       "open": {"type": "boolean", "description": "Open it when it's made (default true)."}},
+      ["file_type", "name", "content"])
+def _create_file(ctx, file_type, name, content, folder="", open=True):
+    kind = str(file_type).lower().strip().lstrip(".")
+    kind = _TYPE_WORDS.get(kind, kind)
+    if kind not in DOC_TYPES:
+        return "error: Martin can make %s files, not .%s" % (", ".join(DOC_TYPES), kind)
+    base = resolve_path(folder) if folder else ctx.files_folder()
+    os.makedirs(base, exist_ok=True)
+    stem = office.safe_name(re.sub(r"\.(%s)$" % "|".join(DOC_TYPES), "", str(name).strip(), flags=re.I))
+    path = office.unique_path(os.path.join(base, stem + "." + kind))
+    what = office.create(path, kind, _as_text(content, kind), pdf_writer=ctx.make_pdf)
+    ctx.file_made(path)
+    opened = open not in (False, "false", "False", 0) and ctx.open_file(path)
+    return "Made %s (%s)%s." % (path, what, " and opened it" if opened else "")
+
+
+def _pairs(replace):
+    """replace as [{"find", "replace"}], {"old": "new"} or [["old", "new"]] -> [{"find", "replace"}]"""
+    if isinstance(replace, dict):
+        replace = [replace] if "find" in replace else [{"find": k, "replace": v} for k, v in replace.items()]
+    out = []
+    for r in replace or []:
+        if isinstance(r, dict) and r.get("find"):
+            out.append({"find": str(r["find"]), "replace": str(r.get("replace", r.get("with", "")))})
+        elif isinstance(r, (list, tuple)) and len(r) == 2 and r[0]:
+            out.append({"find": str(r[0]), "replace": str(r[1])})
+    return out
+
+
+@tool("edit_file", "Change an existing Word (docx), Excel (xlsx), PowerPoint (pptx) or text file, for example one "
+      "the user attached. Read it first. The changed file is saved as a copy named '<name> (edited)' and opened; "
+      "the original stays as it was unless overwrite is true (only when the user asks to change the original - a "
+      "backup is kept). Give one or more of: replace, append, delete, cells, new_content.",
+      {"path": {"type": "string"},
+       "replace": {"type": "array", "description": "Text to find and what to put there instead (keeps formatting).",
+                   "items": {"type": "object", "properties": {"find": {"type": "string"},
+                                                               "replace": {"type": "string"}},
+                             "required": ["find", "replace"]}},
+       "append": {"type": "string", "description": "Content to add at the end, written like create_file's "
+                                                   "content: Markdown paragraphs, slides, or CSV rows."},
+       "delete": {"type": "array", "items": {"type": "string"},
+                  "description": "Remove the paragraphs, lines or spreadsheet rows containing this text, or the "
+                                 "slides with this title or number."},
+       "cells": {"type": "object", "description": "Excel only: cells to set, e.g. {\"B2\": \"42\", "
+                                                  "\"Sheet2!C5\": \"=SUM(C2:C4)\"}."},
+       "new_content": {"type": "string", "description": "Replace everything in the file with this (written like "
+                                                        "create_file's content)."},
+       "overwrite": {"type": "boolean"},
+       "open": {"type": "boolean", "description": "Open it after the change (default true)."}},
+      ["path"])
+def _edit_file(ctx, path, replace=None, append="", delete=None, cells=None, new_content=None, overwrite=False,
+               open=True):
+    full = resolve_path(path)
+    if not os.path.isfile(full):
+        return "error: %s isn't a file" % full
+    kind = office.ext_of(full)
+    if kind == "pdf":
+        return ("error: PDFs can't be changed directly. Read it, then make a new file with create_file "
+                "(file_type pdf or docx) that has the changes.")
+    if isinstance(delete, str):
+        delete = [delete]
+    if cells is not None and not isinstance(cells, dict):
+        return "error: cells must be an object like {\"B2\": \"42\"}"
+    changes = {"replace": _pairs(replace), "append": _as_text(append or "", kind),
+               "delete": [str(d) for d in (delete or [])], "cells": cells or None,
+               "new_content": _as_text(new_content, kind) if new_content not in (None, "") else None}
+    if not any(changes.values()):
+        return "error: say what to change (replace, append, delete, cells or new_content)"
+    # Martin's own "(edited)" copy is simply changed again, not copied once more
+    mine = re.search(r" \(edited\)( \(\d+\))?$", os.path.splitext(full)[0]) is not None
+    out, done = office.edit(full, changes, overwrite=overwrite in (True, "true", 1) or mine,
+                            backup_dir=None if mine else ctx.backups_folder())
+    ctx.file_made(out)
+    opened = open not in (False, "false", "False", 0) and ctx.open_file(out)
+    return "Saved %s: %s%s." % (out, "; ".join(done), ". Opened it" if opened else "")
+
+
+@tool("view_image", "Look at a picture file (photo, screenshot, scan): describe it, read the text in it, or solve "
+      "the maths or questions in it.", {"path": {"type": "string"}}, ["path"], changes=False)
+def _view_image(ctx, path):
+    full = resolve_path(path)
+    if not os.path.isfile(full):
+        return "error: %s isn't a file" % full
+    if os.path.splitext(full)[1].lower() not in IMAGE_EXT:
+        return "error: that's not a picture - use read_file"
+    return WithImages("Here is the picture %s." % os.path.basename(full), [full])
+
+
+@tool("look_at_screen", "Look at what's on the screen right now, to read it, describe it or help with it.",
+      on_gui=True, changes=False)
+def _look_at_screen(ctx):
+    path = os.path.join(tempfile.gettempdir(), "martin-screen-%d.png" % (time.time() * 1000))
+    if not ctx.screenshot(path):
+        return "error: couldn't see the screen"
+    return WithImages("Here is the screen right now.", [path])
 
 
 # ---- clipboard, screen, system -------------------------------------------------------------

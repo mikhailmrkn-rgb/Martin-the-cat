@@ -76,6 +76,8 @@ class LocalServer:
         self.last_used = time.monotonic()
         self.lock = threading.RLock()
         self.log_path = os.path.join(models.ai_dir(), "server.log")
+        self.vision = False           # True once it runs with the picture reader
+        self.had_eyes = False
 
     @property
     def url(self):
@@ -94,18 +96,22 @@ class LocalServer:
             if not models.model_installed(self.model_key):
                 raise ServerError("The AI model isn't downloaded yet.")
             tried = []
+            eyes = [True, False] if models.vision_installed(self.model_key) else [False]
+            self.had_eyes = eyes[0]      # the picture reader was there when it started
             for variant in self._variants():
                 for gpu in ([True, False] if self.use_gpu else [False]):
-                    try:
-                        if status:
-                            status("Waking up my brain…")
-                        self._start(variant, gpu)
-                        self.variant = variant
-                        return
-                    except ServerError as e:
-                        tried.append("%s/%s: %s" % (variant, "gpu" if gpu else "cpu", e))
-                        log.warning("llama-server failed to start (%s)", tried[-1])
-                        self.stop()
+                    for vision in eyes:   # if it won't start with the picture reader, start without it
+                        try:
+                            if status:
+                                status("Waking up my brain…")
+                            self._start(variant, gpu, vision)
+                            self.variant, self.vision = variant, vision
+                            return
+                        except ServerError as e:
+                            tried.append("%s/%s%s: %s" % (variant, "gpu" if gpu else "cpu",
+                                                          "+vision" if vision else "", e))
+                            log.warning("llama-server failed to start (%s)", tried[-1])
+                            self.stop()
             raise ServerError("The AI couldn't start. " + (tried[-1] if tried else "Runtime missing."))
 
     def _variants(self):
@@ -115,12 +121,16 @@ class LocalServer:
             found.insert(0, self.variant)
         return found
 
-    def _start(self, variant, gpu):
+    def _start(self, variant, gpu, vision=False):
         exe = models.server_exe(variant)
         self.port = _free_port()
         cmd = [exe, "-m", models.model_path(self.model_key), "--jinja",
                "-c", str(models.CONTEXT_TOKENS), "--host", "127.0.0.1", "--port", str(self.port),
                "-ngl", "99" if gpu else "0"]
+        if vision:
+            cmd += ["--mmproj", models.mmproj_path(self.model_key)]
+            if not gpu:
+                cmd.append("--no-mmproj-offload")
         logf = open(self.log_path, "w", encoding="utf-8", errors="replace")
         flags = 0x08000000 if IS_WINDOWS else 0    # CREATE_NO_WINDOW
         self.proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -173,9 +183,10 @@ class LocalServer:
             self.stop()
 
     # ---- chatting ------------------------------------------------------------------
-    def chat(self, messages, tools, on_text=None, sampling=None, max_tokens=1024, cancel=None):
+    def chat(self, messages, tools, on_text=None, sampling=None, max_tokens=4096, cancel=None, on_call=None):
         """One streamed chat completion. Returns (text, tool_calls) where tool_calls
-        is a list of {"id", "name", "arguments"(str)}."""
+        is a list of {"id", "name", "arguments"(str)}. on_call(name) is told as soon as
+        the model starts writing a tool call (writing a whole document takes a while)."""
         self.last_used = time.monotonic()
         body = {"messages": messages, "stream": True, "max_tokens": max_tokens,
                 "chat_template_kwargs": {"enable_thinking": False}}
@@ -221,6 +232,8 @@ class LocalServer:
                         fn = tc.get("function") or {}
                         if fn.get("name"):
                             slot["name"] += fn["name"]
+                            if on_call:
+                                on_call(slot["name"])
                         if fn.get("arguments"):
                             slot["arguments"] += fn["arguments"]
         self.last_used = time.monotonic()

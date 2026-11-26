@@ -1,6 +1,6 @@
 # 🐾 Martin the Cat
 
-Martin is a little Burmese kitten who lives on your Windows desktop. Martin is also a real AI assistant. Click Martin and type in the **Ask anything…** box: questions get answers, and requests get done on your PC. *"open Spotify and play something"*, *"find my tax PDF from last year"*, *"what's the weather in Moscow tomorrow?"* and *"remind me to stretch in 30 minutes"* all work. The AI runs on your own computer: private, free, and it works offline.
+Martin is a little Burmese kitten who lives on your Windows desktop. Martin is also a real AI assistant. Click Martin and type in the **Ask anything…** box: questions get answers, and requests get done on your PC. *"open Spotify and play something"*, *"find my tax PDF from last year"*, *"what's the weather in Moscow tomorrow?"* and *"remind me to stretch in 30 minutes"* all work. Martin also makes Word documents, Excel spreadsheets, PowerPoint presentations and PDFs, changes files you give him, and reads pictures: send a photo of your maths homework and Martin answers the questions. The AI runs on your own computer: private, free, and it works offline.
 
 Ask for help focusing and Martin starts a focus timer, then lies down next to it. If you open YouTube or Instagram during the session, Martin jumps onto that window and swats it away.
 
@@ -23,6 +23,7 @@ Get **`Martin the Cat.exe`** from the [**Releases**](../../releases/latest) page
 | | |
 | --- | --- |
 | **Click Martin** | Opens the *Ask anything…* box, and Martin hops on top of it. Press **Esc** or **Exit** to close it. |
+| **Files and pictures** | Click **📎**, drop files on the chat box, or paste with **Ctrl+V** (a copied picture, a screenshot or files copied in Explorer). Then ask: *"answer the questions in this picture"*, *"fix the typos in this document"*, *"add a total row to this spreadsheet"*. |
 | **Drag** | Pick Martin up and drop anywhere. Martin lands on the taskbar or on the top edge of a window. |
 | **Double-click** | Pet Martin ♥ |
 | **Right-click** (or the tray icon) | Focus / break / stop, *Call Martin here*, *Nap time*, *Hide*, today's stats, Settings |
@@ -36,17 +37,20 @@ Things you can type: `help me focus`, `focus 50`, `study for an hour`, `break`, 
 
 ## The AI
 
-The first time you chat, Martin offers to download the brain: a one-time download of about 2.7 GB, with a progress bar. After that, everything runs on your PC.
+The first time you chat, Martin offers to download the brain: a one-time download of about 2.7 GB, plus about 0.7 GB for the part that sees pictures (you can untick it). It shows a progress bar. After that, everything runs on your PC.
 
 | | |
 | --- | --- |
 | **Model** | [**Qwen3.5 4B**](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) (Q4_K_M GGUF, Apache-2.0). It's the strongest small model for tool calling in independent tests ([1](https://www.jdhodges.com/blog/local-llms-on-tool-calling-2026-pt1-local-lm/), [2](https://vdf.ai/blog/best-local-llm-for-agents-tool-calling/)), and it speaks many languages, including Russian. Settings also offer **Qwen3.5 2B** (1.3 GB, for older PCs) and **Qwen3.5 9B** (5.7 GB, needs a strong PC). |
+| **Pictures** | The same Qwen3.5 model sees pictures with its vision part (the `mmproj` file from the same repo). Pictures are shrunk to 1600 pixels before Martin looks at them. |
 | **Engine** | [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`, MIT). The Vulkan build uses any recent NVIDIA, AMD or Intel graphics card and falls back to the processor. |
 | **Memory** | About 4 GB while loaded. The model loads when you open the chat and unloads after 20 quiet minutes. |
 | **Files** | `%LOCALAPPDATA%\Martin the Cat\ai` |
 | **Or use Claude** | In Settings, switch the brain to Claude and add your API key ([console.anthropic.com](https://console.anthropic.com/)). It's smarter, uses your Anthropic account, and the key is stored encrypted with DPAPI. Requests use Claude Opus 5.5 at low effort, with Anthropic's server-side refusal fallback turned on (`fallbacks: "default"`). |
 
-**What Martin can do on your PC:** open apps (desktop and Store apps) and websites, search the web, check the weather, calculate, find, open and read files (txt, docx, csv, code…), write notes to `Documents\Martin Notes`, read and write the clipboard, take screenshots, play, pause or skip music, set the volume, list, focus, minimize or close windows, show the desktop, lock the PC, set reminders, run the focus timer and edit the distraction list. For anything else, Martin can run a **PowerShell command**.
+**What Martin can do on your PC:** open apps (desktop and Store apps) and websites, search the web, check the weather, calculate, find, open and read files (Word, Excel, PowerPoint, PDF, txt, csv, code…), look at pictures and at the screen, write notes to `Documents\Martin Notes`, read and write the clipboard, take screenshots, play, pause or skip music, set the volume, list, focus, minimize or close windows, show the desktop, lock the PC, set reminders, run the focus timer and edit the distraction list. For anything else, Martin can run a **PowerShell command**.
+
+**Documents:** Martin makes Word (.docx), Excel (.xlsx), PowerPoint (.pptx), PDF, text, Markdown, CSV, HTML and JSON files in `Documents\Martin Files` (or a folder you name) and opens them. Word files get headings, bullet lists, tables and bold text; spreadsheets get a coloured header row, frozen headers, sized columns and real formulas; presentations are 16:9 with one slide per topic and speaker notes. When Martin changes a file you gave him, the original stays as it was: the result is saved next to it as *"name (edited)"*. If you ask Martin to change the original itself, a backup goes to `%LOCALAPPDATA%\Martin the Cat\backups` first. PDFs can be read but not changed; Martin makes a new one instead.
 
 **Safety:** shutting down, restarting, sleep, opening program files (.exe, .bat…) and every PowerShell command show you exactly what will happen and wait for your **Yes**. PowerShell can be turned off completely in Settings.
 
@@ -64,7 +68,7 @@ You need Windows 10 or 11 and Python 3.10+.
 
 | File | What it does |
 | --- | --- |
-| `Start Martin.bat` | Installs `PySide6` + `anthropic` the first time, then runs `martin_the_cat.py` |
+| `Start Martin.bat` | Installs what's in `requirements.txt` (PySide6, anthropic and the Office file libraries) the first time, then runs `martin_the_cat.py` |
 | `Build EXE.bat` | Builds `Martin the Cat.exe` with PyInstaller in a private `build\` environment (2–4 min) |
 
 ## How it works
@@ -74,7 +78,7 @@ You need Windows 10 or 11 and Python 3.10+.
 - **Behaviour:** a small state machine in [`martin/sim.py`](martin/sim.py) (walk, run, jump arcs, gravity, squash and stretch, peek, sleep, swat). The toy's physics and the game of fetch are in [`martin/toy.py`](martin/toy.py). Both are plain Python, so they're tested without a screen.
 - **Head turns:** [`tools/make_sprites.py`](tools/make_sprites.py) pre-renders 9 head-turn pictures per pose with a smooth warp. The head tilts and leans, the face slides a little and the neck fur stretches, so there's no cut. The pupils are separate small pictures that slide inside the eyes.
 - **Distractions:** during focus it checks the foreground window's title and program name once a second.
-- **AI:** [`martin/ai`](martin/ai). `server.py` starts `llama-server` on 127.0.0.1 and streams OpenAI-style chat completions with tool calls. `tools.py` holds the 20 PC tools. `agent.py` runs the model → tools → model loop.
+- **AI:** [`martin/ai`](martin/ai). `server.py` starts `llama-server` on 127.0.0.1 and streams OpenAI-style chat completions with tool calls. `tools.py` holds the 24 PC tools. `agent.py` runs the model → tools → model loop and adds attached files and pictures to the message. `office.py` makes, reads and changes Word, Excel, PowerPoint, PDF and text files with [python-docx](https://github.com/python-openxml/python-docx), [openpyxl](https://openpyxl.readthedocs.io/), [python-pptx](https://github.com/scanny/python-pptx) and [pypdf](https://github.com/py-pdf/pypdf). PDFs are written with Qt.
 
 ## Making a release
 
@@ -83,17 +87,17 @@ Change `__version__` in [`martin/__init__.py`](martin/__init__.py) (e.g. to `"1.
 ## Tests
 
 ```bash
-pip install PySide6-Essentials pytest
+pip install -r requirements.txt pytest
 pytest tests          # on Linux: QT_QPA_PLATFORM=offscreen pytest tests
 ```
 
 On every push GitHub runs three test jobs:
 
 1. **Unit tests on Linux.** These include a fake `llama-server` that checks streamed tool calls and the agent loop, plus tests for resumable downloads.
-2. **The real AI on Windows** (`python -m martin.ai.selftest`). It downloads llama.cpp and Qwen3.5 4B, starts them without a graphics card, and checks that Martin opens Notepad when asked and gets 23 × 47 right. A few more prompts are only reported. Tools run as a dry run, so nothing on the test PC changes.
-3. **The .exe on a real Windows desktop** (`Martin the Cat.exe --selftest`). It checks the see-through click-through window, the chat and the focus timer. It also opens a fake *Instagram* window in another process and checks that Martin minimizes it.
+2. **The real AI on Windows** (`python -m martin.ai.selftest`). It downloads llama.cpp and Qwen3.5 4B with its picture reader, starts them without a graphics card, and checks that Martin opens Notepad when asked, gets 23 × 47 right, answers the sums in a picture of homework, and makes a Word document with a shopping list. Editing a spreadsheet, making a PowerPoint and a few more prompts are only reported. Tools run as a dry run, so nothing on the test PC changes, except the file tools, which work in a scratch folder.
+3. **The .exe on a real Windows desktop** (`Martin the Cat.exe --selftest`). It checks the see-through click-through window, the chat, the focus timer, and that Word, Excel, PowerPoint and PDF files can be made, read and changed. It also opens a fake *Instagram* window in another process and checks that Martin minimizes it.
 
-Reports are kept as the **Martin-ai-selftest** and **Martin-selftest** artifacts.
+Reports are kept as the **Martin-ai-selftest** and **Martin-selftest** artifacts. The AI one includes the files Martin made.
 
 ## License
 

@@ -7,6 +7,7 @@ pytest.importorskip("PySide6.QtWidgets")
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.setenv("MARTIN_HOME", str(tmp_path))
+    monkeypatch.setenv("MARTIN_AI_DIR", str(tmp_path / "ai"))
     from PySide6.QtWidgets import QApplication
     from martin import app as appmod
     from martin import winapi
@@ -212,3 +213,53 @@ def test_throwing_the_toy_and_fetch_in_the_app(app):
     assert not a.play.active and abs(a.sim.x - 1300) < 0.7 * a.sim.size
     a.toy_to_corner()
     assert a.toy.x == corner
+
+
+def test_files_can_be_added_to_a_message(app, tmp_path):
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+    a = app
+    a.open_chat()
+    doc = tmp_path / "homework.txt"
+    doc.write_text("2 + 2 = ?")
+    pic = tmp_path / "sum.png"
+    img = QImage(60, 40, QImage.Format_RGB32)
+    img.fill(0xFFFFFF)
+    img.save(str(pic))
+    assert a.chat.add_attachments([str(doc), str(pic), str(doc), str(tmp_path / "missing.txt")]) == 2
+    assert a.chat.chips.isVisible() and "homework.txt" in a.chat.chips.text()
+    a.chat.remove_attachment(0)
+    assert a.chat.attachments == [str(pic)]
+    # pasting a copied picture attaches it as a file
+    QApplication.clipboard().setImage(img)
+    assert a.chat.paste() and len(a.chat.attachments) == 2
+    pasted = a.chat.attachments[1]
+    assert pasted.startswith(a.chat.paste_folder) and pasted.endswith(".png")
+    sent = []
+    a.chat.submitted.disconnect()
+    a.chat.submitted.connect(lambda t, f: sent.append((t, f)))
+    a.chat._send()                                 # files alone can be sent
+    assert sent == [("", [str(pic), pasted])]
+    assert a.chat.attachments == [] and not a.chat.chips.isVisible()
+    a.on_message("what's this?", [str(pic)])      # no AI yet: offers the setup instead
+    assert a.chat.entries[-3] == ("user", "what's this?") and a.chat.entries[-2] == ("files", str(pic))
+    assert "brain" in a.chat.entries[-1][1]
+    assert "<img" in a.chat.log.toHtml()
+    a.chat.add_made(str(doc))
+    html = a.chat.log.toHtml()
+    assert "homework.txt" in html and "show in folder" in html
+
+
+def test_martin_writes_pdfs(app, tmp_path):
+    pypdf = pytest.importorskip("pypdf")
+    a = app
+    path = str(tmp_path / "notes.pdf")
+    assert a.tool_ctx.make_pdf("# Cat facts\n- Cats sleep **16 hours** a day\n\n| a | b |\n|--|--|\n| 1 | 2 |", path)
+    text = " ".join(pypdf.PdfReader(path).pages[0].extract_text().split())
+    assert "Cat facts" in text and "16 hours" in text
+    from martin.ai import tools
+    a.tool_ctx.files_folder = lambda: str(tmp_path)
+    a.tool_ctx.open_file = lambda p: False
+    out = tools.execute("create_file", {"file_type": "pdf", "name": "Report", "content": "# Hi"}, a.tool_ctx)
+    assert out.startswith("Made %s" % (tmp_path / "Report.pdf")) and a.chat.entries[-1] == ("made", str(
+        tmp_path / "Report.pdf"))

@@ -1,28 +1,44 @@
 """Tests the real local AI end to end:  python -m martin.ai.selftest [--model KEY] [--gpu]
 
-Downloads llama.cpp and the model (once), starts it, and asks it a few things.
-Tools run as a dry run (nothing on the PC changes; read-only ones such as
-calculate or web_search really run). Writes ai-selftest-report.txt and exits
-with 1 if a must-have check failed. GitHub runs this on Windows before every
+Downloads llama.cpp, the model and its picture reader (once), starts it, and asks
+it a few things. Tools run as a dry run (nothing on the PC changes; read-only ones
+such as calculate or web_search really run), except the file tools, which really
+make and change files in ./ai-selftest-files. Writes ai-selftest-report.txt and
+exits with 1 if a must-have check failed. GitHub runs this on Windows before every
 release.
 """
 
 import argparse
+import glob
 import json
+import os
 import re
+import shutil
 import sys
 import threading
 import time
 
-from . import download, models, setup, tools
+from . import download, models, office, setup, tools
 from .agent import Assistant
+
+FILES = os.path.abspath("ai-selftest-files")
 
 
 class RecordingContext(tools.ToolContext):
     dry_run = True
+    real_tools = ("create_file", "edit_file")
 
     def __init__(self):
         self.calls = []
+
+    def files_folder(self):
+        return FILES
+
+    def backups_folder(self):
+        return os.path.join(FILES, "backups")
+
+    def open_file(self, path):
+        return False
 
     def confirm(self, question):
         return False
@@ -43,16 +59,81 @@ class RecordingContext(tools.ToolContext):
         return "ok"
 
 
-CASES = [  # (prompt, check(answer, calls) -> bool, required)
-    ("Open notepad please", lambda a, c: any(n == "open_app" and "notepad" in str(x.get("name", "")).lower()
-                                             for n, x in c), True),
-    ("What is 23 times 47?", lambda a, c: "1081" in a.replace(",", "").replace(" ", ""), True),
-    ("Start a 10 minute focus session", lambda a, c: any(n == "timer" and x.get("action") == "focus"
-                                                         and str(x.get("minutes")) == "10" for n, x in c), False),
-    ("Привет! Как тебя зовут?", lambda a, c: bool(re.search("[а-яё]", a, re.I)) and "martin" in a.lower()
+def maths_picture():
+    """A picture of two sums, like a photo of homework."""
+    from PIL import Image, ImageDraw, ImageFont
+    try:
+        font = ImageFont.truetype("arial.ttf", 52)
+    except OSError:
+        font = ImageFont.load_default(size=52)
+    img = Image.new("RGB", (900, 320), "white")
+    d = ImageDraw.Draw(img)
+    d.text((40, 50), "1)  17 + 25 = ?", fill="black", font=font)
+    d.text((40, 170), "2)  9 × 8 = ?", fill="black", font=font)
+    path = os.path.join(FILES, "homework.png")
+    img.save(path)
+    return [path]
+
+
+def price_list():
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for row in (["Item", "Price"], ["milk", 1.2], ["eggs", 3], ["cheese", 5]):
+        ws.append(row)
+    path = os.path.join(FILES, "Prices.xlsx")
+    wb.save(path)
+    return [path]
+
+
+def new_files(ext):
+    return [p for p in glob.glob(os.path.join(FILES, "*." + ext))]
+
+
+def made_word_list(answer, calls):
+    for path in new_files("docx"):
+        text = office.read(path).lower()
+        if all(w in text for w in ("milk", "eggs", "bread")):
+            return True
+    return False
+
+
+def edited_prices(answer, calls):
+    import openpyxl
+    for path in new_files("xlsx"):
+        if "(edited)" not in path:
+            continue
+        rows = {str(r[0]).strip().lower(): r[1] for r in openpyxl.load_workbook(path).active.iter_rows(values_only=True)
+                if r and r[0] is not None}
+        if str(rows.get("eggs")) in ("4", "4.0") and "bread" in rows:
+            return True
+    return False
+
+
+def made_slides(answer, calls):
+    from pptx import Presentation
+    return any(len(Presentation(p).slides) >= 3 for p in new_files("pptx"))
+
+
+def answered_both(answer, calls):
+    a = answer.replace(" ", "")
+    return "42" in a and "72" in a
+
+
+CASES = [  # (prompt, attachments() -> paths or None, check(answer, calls) -> bool, required)
+    ("Open notepad please", None, lambda a, c: any(n == "open_app" and "notepad" in str(x.get("name", "")).lower()
+                                                   for n, x in c), True),
+    ("What is 23 times 47?", None, lambda a, c: "1081" in a.replace(",", "").replace(" ", ""), True),
+    ("Start a 10 minute focus session", None, lambda a, c: any(
+        n == "timer" and x.get("action") == "focus" and str(x.get("minutes")) == "10" for n, x in c), False),
+    ("Привет! Как тебя зовут?", None, lambda a, c: bool(re.search("[а-яё]", a, re.I)) and "martin" in a.lower()
      or "мартин" in a.lower(), False),
-    ("What's on my clipboard?", lambda a, c: any(n == "clipboard" for n, x in c), False),
-    ("What's the weather like in London today?", lambda a, c: any(n == "get_weather" for n, x in c), False),
+    ("What's on my clipboard?", None, lambda a, c: any(n == "clipboard" for n, x in c), False),
+    ("What's the weather like in London today?", None, lambda a, c: any(n == "get_weather" for n, x in c), False),
+    ("Answer the questions in this picture.", maths_picture, answered_both, True),
+    ("Make a Word document called Shopping list with milk, eggs and bread.", None, made_word_list, True),
+    ("In this spreadsheet, change the price of eggs to 4 and add bread for 2.5.", price_list, edited_prices, False),
+    ("Make a PowerPoint presentation with 3 slides about why cats are great pets.", None, made_slides, False),
 ]
 
 
@@ -77,13 +158,17 @@ def main(argv=None):
             failed.append(name)
 
     for key in sorted(models.MODELS):
-        url = download.resolve_model_url(key)
-        try:
-            with download._open(url, {"Range": "bytes=0-3"}, timeout=30) as r:
-                ok = r.read(4) == b"GGUF"
-        except Exception as e:
-            ok, url = False, "%s (%s)" % (url, e)
-        check("model %s can be downloaded" % key, ok, key == models.DEFAULT_MODEL, url)
+        files = download.repo_files(models.MODELS[key]["repo"])
+        for what, url in (("model", download.resolve_model_url(key, files)),
+                          ("picture reader", download.resolve_mmproj_url(key, files))):
+            try:
+                with download._open(url, {"Range": "bytes=0-3"}, timeout=30) as r:
+                    ok = r.read(4) == b"GGUF"
+                    size = (r.headers.get("Content-Range") or "/0").rsplit("/", 1)[-1]
+                detail = "%s (%.2f GB)" % (url, int(size) / 1e9 if size.isdigit() else 0)
+            except Exception as e:
+                ok, detail = False, "%s (%s)" % (url, e)
+            check("%s %s can be downloaded" % (what, key), ok, key == models.DEFAULT_MODEL, detail)
     if args.check_models:
         return finish(lines, failed)
 
@@ -100,6 +185,9 @@ def main(argv=None):
     except Exception as e:
         check("AI installed and starts", False, detail=str(e))
         return finish(lines, failed)
+    check("picture reader downloaded", models.vision_installed(args.model))
+    shutil.rmtree(FILES, ignore_errors=True)
+    os.makedirs(FILES)
 
     ctx = RecordingContext()
 
@@ -117,20 +205,30 @@ def main(argv=None):
     settings = {"brain": "local", "model": args.model, "use_gpu": args.gpu, "variant": variant,
                 "cat_name": "Martin", "status": "not running", "sampling": {"temperature": 0.0, "top_k": 1}}
     try:
-        for prompt, ok_fn, required in CASES:
+        for prompt, attach, ok_fn, required in CASES:
             assistant.reset()
             ctx.calls.clear()
             done.clear()
             t = time.monotonic()
-            assistant.ask(prompt, settings)
-            if not done.wait(600):
-                check(prompt, False, required, "no answer in 10 minutes")
+            try:
+                files = attach() if attach else []
+            except Exception as e:
+                check(prompt, False, required, "couldn't make the attachment: %s" % e)
                 continue
+            assistant.ask(prompt, settings, files)
+            if not done.wait(900):
+                check(prompt, False, required, "no answer in 15 minutes")
+                continue
+            if assistant.server is not None and not assistant.server.vision and attach is maths_picture:
+                check("the AI started with its picture reader", False, detail=assistant.server._log_tail(4))
             answer = result.get("text", "")
             calls = list(ctx.calls)
-            ok = result.get("kind") == "done" and bool(ok_fn(answer, calls))
+            try:
+                ok = result.get("kind") == "done" and bool(ok_fn(answer, calls))
+            except Exception as e:
+                ok, answer = False, "%s [check failed: %s]" % (answer, e)
             check(prompt, ok, required, "%.0fs; tools=%s; answer=%r" % (
-                time.monotonic() - t, json.dumps(calls, ensure_ascii=False)[:200], answer[:160]))
+                time.monotonic() - t, json.dumps(calls, ensure_ascii=False)[:300], answer[:240]))
     finally:
         assistant.shutdown()
     return finish(lines, failed)

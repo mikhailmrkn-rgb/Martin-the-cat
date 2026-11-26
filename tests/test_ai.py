@@ -25,7 +25,7 @@ def test_tool_schemas_are_valid():
         assert f["name"] and f["description"]
         assert set(f["parameters"]["required"]) <= set(f["parameters"]["properties"])
     assert all(t["input_schema"]["type"] == "object" for t in tools.anthropic_schemas())
-    assert len(json.dumps(schemas)) < 9000     # keep the prompt small for a 4B model
+    assert len(json.dumps(schemas)) < 12000    # keep the prompt small for a 4B model (~3k of 16k tokens)
 
 
 @pytest.mark.parametrize("expr,want", [("23*47", "1081"), ("(5+3)**2", "64"), ("2^10", "1024"), ("2,5*4", "10"),
@@ -289,3 +289,117 @@ def test_ready_needs_a_real_model_file(aidir):
     with open(path, "wb") as f:
         f.write(b"NOPE" + b"\0" * 10)
     assert not models.model_installed("qwen3.5-4b")
+
+
+# ---- attachments and pictures ------------------------------------------------------------------
+def _png(path, size=(40, 30)):
+    from PIL import Image
+    Image.new("RGB", size, "white").save(path)
+    return str(path)
+
+
+def test_attached_documents_and_pictures_go_into_the_message(tmp_path):
+    pytest.importorskip("PIL")
+    pytest.importorskip("docx")
+    from martin.ai import office
+    doc = str(tmp_path / "essay.docx")
+    office.create(doc, "docx", "# My essay\nCats are great.")
+    pic = _png(tmp_path / "maths.png", (3000, 1000))
+    fake = FakeLlama([text("1) 42 2) 72")])
+    try:
+        a = agent.Assistant(lambda n, args: tools.execute(n, args, tools.ToolContext()), lambda *e: None)
+        a.server = make_server(fake)
+        a.server.vision = True
+        content = a._user_content("solve these", [doc, pic], True, agent._openai_pictures)
+        assert content[0]["type"] == "image_url" and content[0]["image_url"]["url"].startswith("data:image/jpeg;")
+        words = content[-1]["text"]
+        assert "[Attached Word document: %s]" % doc in words and "Cats are great." in words
+        assert "[Attached picture: %s]" % pic in words and words.endswith("solve these")
+        from PIL import Image
+        import base64
+        import io
+        data = base64.b64decode(content[0]["image_url"]["url"].split(",", 1)[1])
+        assert max(Image.open(io.BytesIO(data)).size) == agent.IMAGE_SIDE     # big pictures are shrunk
+        blind = a._user_content("", [pic], False, agent._openai_pictures)
+        assert isinstance(blind, str) and "can't see pictures" in blind and "sent only this" in blind
+    finally:
+        fake.close()
+
+
+def test_a_tool_can_show_the_model_a_picture(tmp_path):
+    pytest.importorskip("PIL")
+    pic = _png(tmp_path / "cat.png")
+    fake = FakeLlama([tool_call("view_image", {"path": pic}), text("A white square.")])
+    try:
+        events, done = [], threading.Event()
+
+        def emit(kind, data):
+            events.append((kind, data))
+            if kind in ("done", "error"):
+                done.set()
+        a = agent.Assistant(lambda n, args: tools.execute(n, args, tools.ToolContext()), emit)
+        a.server = make_server(fake)
+        a.server.vision = True
+        a._local_server = lambda s: a.server
+        a.ask("what's in cat.png?", {"brain": "local", "model": "qwen3.5-4b", "status": "idle"})
+        assert done.wait(10) and events[-1] == ("done", "A white square.")
+        msgs = fake.requests[1]["messages"]
+        assert msgs[-2]["role"] == "tool" and "Here is the picture" in msgs[-2]["content"]
+        assert msgs[-1]["role"] == "user" and msgs[-1]["content"][0]["type"] == "image_url"
+    finally:
+        fake.close()
+    fake = FakeLlama([tool_call("view_image", {"path": pic}), text("I can't see it.")])
+    try:
+        a, events = run_assistant(fake, "what's in it?")          # no picture reader: the model is told
+        assert fake.requests[1]["messages"][-1]["content"] == agent.NO_EYES
+    finally:
+        fake.close()
+
+
+def test_writing_a_file_shows_a_status():
+    fake = FakeLlama([tool_call("create_file", {"file_type": "txt", "name": "x", "content": "y"}), text("Done")])
+    try:
+        ctx = tools.ToolContext()
+        ctx.dry_run = True
+        _, events = run_assistant(fake, "make a file", ctx=ctx)
+        assert ("status", "Writing the file…") in events
+        assert fake.requests[0]["max_tokens"] >= 4096           # room to write a whole document
+    finally:
+        fake.close()
+
+
+def test_old_pictures_are_forgotten_and_long_chats_fit():
+    pic = {"type": "image_url", "image_url": {"url": "data:x"}}
+    hist = [{"role": "user", "content": [pic, {"type": "text", "text": "one"}]}, {"role": "assistant", "content": "a"},
+            {"role": "user", "content": [{"type": "tool_result", "content": [{"type": "image", "source": {}}]}]},
+            {"role": "user", "content": [pic, {"type": "text", "text": "two"}]}]
+    out = agent._forget_old_pictures(hist, keep=1)
+    assert out[0]["content"][0] == {"type": "text", "text": "[a picture you saw earlier]"}
+    assert out[2]["content"][0]["content"][0]["type"] == "text" and out[3]["content"][0] is pic
+    assert hist[0]["content"][0] is pic                            # the original list isn't changed
+    long = [{"role": "user", "content": "x" * 3000}, {"role": "assistant", "content": "y" * 3000}] * 10
+    fitted = agent._fit(long, [{"role": "user", "content": "now"}], 5000)
+    assert fitted and fitted[0]["role"] == "user" and agent._tokens(fitted) <= 5000 and len(fitted) < len(long)
+
+
+def test_picture_reader_is_found_and_falls_back(aidir, monkeypatch):
+    assert download.pick_mmproj(["mmproj-F32.gguf", "mmproj-BF16.gguf", "mmproj-F16.gguf", "m-Q4_K_M.gguf"]) == \
+        "mmproj-F16.gguf"
+    assert download.pick_mmproj(["mmproj-model-bf16.gguf", "x.gguf"]) == "mmproj-model-bf16.gguf"
+    assert download.pick_mmproj(["x.gguf"]) is None
+    assert download.resolve_mmproj_url("qwen3.5-2b", files=[]).endswith("/Qwen3.5-2B-GGUF/resolve/main/mmproj-F16.gguf")
+    # the server starts with the picture reader, and without it if that fails
+    monkeypatch.setattr(models, "model_installed", lambda k: True)
+    monkeypatch.setattr(models, "vision_installed", lambda k: True)
+    monkeypatch.setattr(models, "server_exe", lambda v: "/x/llama-server" if v == "cpu" else None)
+    tried = []
+
+    def start(self, variant, gpu, vision=False):
+        tried.append((variant, gpu, vision))
+        if vision:
+            raise server.ServerError("unknown argument --mmproj")
+    monkeypatch.setattr(server.LocalServer, "_start", start)
+    monkeypatch.setattr(server.LocalServer, "stop", lambda self: None)
+    s = server.LocalServer("qwen3.5-4b", use_gpu=False)
+    s.ensure_started()
+    assert tried == [("cpu", False, True), ("cpu", False, False)] and s.vision is False

@@ -107,12 +107,35 @@ class SelfTest:
             apps = ai_tools.installed_apps()
             self.check("AI can list installed apps", bool(apps) or not winapi.IS_WINDOWS, required=False,
                        detail="%d apps, e.g. %s" % (len(apps), ", ".join(a for a, _ in apps[:4])))
+            self.check_documents()
             self.check("API key encryption round-trip",
                        winapi.unprotect(winapi.protect("sk-ant-test-123")) == "sk-ant-test-123")
         except Exception as e:
             log.exception("selftest step failed")
             self.check("window checks ran", False, detail=repr(e))
         QTimer.singleShot(200, self.step_chat)
+
+    def check_documents(self):
+        """Word, Excel, PowerPoint and PDF files can be made and read back (the libraries and
+        their templates are inside the .exe)."""
+        import tempfile
+        from .ai import office
+        folder = tempfile.mkdtemp(prefix="martin-selftest-")
+        for kind, content, want in (("docx", "# Shopping\n- milk\n- eggs", "milk"),
+                                    ("xlsx", "Item,Price\nmilk,1.2\ntotal,=SUM(B2:B2)", "=SUM(B2:B2)"),
+                                    ("pptx", "# Cats\n- soft\n---\n# More\n- purr", "purr"),
+                                    ("pdf", "# Cat facts\nCats sleep a lot.", "Cats sleep")):
+            path = os.path.join(folder, "test." + kind)
+            try:
+                office.create(path, kind, content, pdf_writer=self.app.tool_ctx.make_pdf)
+                text = " ".join(office.read(path).split())
+                ok, detail = want in text, text[:80]
+                if ok and kind != "pdf":
+                    out, done = office.edit(path, {"replace": [{"find": want.strip("="), "replace": "X"}]})
+                    ok, detail = os.path.exists(out), "; ".join(done)
+            except Exception as e:
+                ok, detail = False, repr(e)
+            self.check("makes, reads and edits .%s files" % kind, ok, detail=detail)
 
     # 2. talk to it
     def step_chat(self):

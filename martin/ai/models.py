@@ -26,6 +26,7 @@ MODELS = {
         "size_gb": 2.7,
         "ram_gb": 8,
         "about": "Smart and quick on most PCs from the last ~6 years.",
+        "mmproj_gb": 0.7,
     },
     "qwen3.5-2b": {
         "label": "Qwen3.5 2B - lighter",
@@ -34,6 +35,7 @@ MODELS = {
         "size_gb": 1.3,
         "ram_gb": 4,
         "about": "For older or low-memory PCs. Faster, but makes more mistakes.",
+        "mmproj_gb": 0.7,
     },
     "qwen3.5-9b": {
         "label": "Qwen3.5 9B - smartest",
@@ -42,14 +44,18 @@ MODELS = {
         "size_gb": 5.7,
         "ram_gb": 16,
         "about": "Best answers. Needs a gaming graphics card or a fast PC with 16 GB of memory.",
+        "mmproj_gb": 0.9,
     },
 }
 DEFAULT_MODEL = "qwen3.5-4b"
 QUANT = "Q4_K_M"
+# Qwen3.5 models can see pictures: that needs the model's "mmproj" file (its eyes), a
+# separate download. F16 is the usual choice; the exact name is looked up in the repo.
+MMPROJ_FILE = "mmproj-F16.gguf"
 
 # Qwen's recommended settings for chatting without "thinking" (much faster on a PC).
 SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0}
-CONTEXT_TOKENS = 8192
+CONTEXT_TOKENS = 16384    # room for a picture or a document plus the conversation
 
 
 def ai_dir():
@@ -68,6 +74,19 @@ def ai_dir():
 
 def model_path(key):
     return os.path.join(ai_dir(), "models", MODELS[key]["file"])
+
+
+def mmproj_path(key):
+    """The model's picture reader. Every repo calls it the same, so it's saved under the model's key."""
+    return os.path.join(ai_dir(), "models", "%s-%s" % (key, MMPROJ_FILE))
+
+
+def vision_installed(key):
+    path = mmproj_path(key)
+    if not os.path.isfile(path) or os.path.getsize(path) < 10_000_000:
+        return False
+    with open(path, "rb") as f:
+        return f.read(4) == b"GGUF"
 
 
 def runtime_dir(variant):

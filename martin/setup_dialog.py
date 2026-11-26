@@ -50,6 +50,11 @@ class SetupDialog(QDialog):
         self.gpu = QCheckBox("Use my graphics card when it can (much faster)")
         self.gpu.setChecked(config["use_gpu"])
         lay.addWidget(self.gpu)
+        self.vision = QCheckBox()
+        self.vision.setChecked(True)
+        lay.addWidget(self.vision)
+        self.choice.buttonToggled.connect(lambda *_: self._vision_label())
+        self._vision_label()
         self.status = QLabel("")
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
@@ -84,9 +89,18 @@ class SetupDialog(QDialog):
         b = self.choice.checkedButton()
         return b.property("key") if b else models.DEFAULT_MODEL
 
+    def _vision_label(self):
+        key = self.selected()
+        have = models.vision_installed(key)
+        self.vision.setText("Let Martin see pictures: photos, screenshots, maths homework (%s)" % (
+            "downloaded" if have else "+%.1f GB" % models.MODELS[key]["mmproj_gb"]))
+
     def start(self):
         key = self.selected()
+        vision = self.vision.isChecked()
         need = 0 if models.model_installed(key) else models.MODELS[key]["size_gb"] + 0.3
+        if vision and not models.vision_installed(key):
+            need += models.MODELS[key]["mmproj_gb"]
         free = shutil.disk_usage(models.ai_dir()).free / 1e9
         if free < need + 0.5:
             self.status.setText("Not enough free disk space: %.1f GB needed, %.1f GB free." % (need + 0.5, free))
@@ -94,6 +108,7 @@ class SetupDialog(QDialog):
         for b in self.choice.buttons():
             b.setEnabled(False)
         self.gpu.setEnabled(False)
+        self.vision.setEnabled(False)
         self.go.setEnabled(False)
         self.bar.show()
         self.cancel.clear()
@@ -101,7 +116,8 @@ class SetupDialog(QDialog):
 
         def run():
             try:
-                variant = setup.install(key, gpu, self.sig.progress.emit, self.sig.step.emit, self.cancel)
+                variant = setup.install(key, gpu, self.sig.progress.emit, self.sig.step.emit, self.cancel,
+                                        vision=vision)
                 self.sig.done.emit(variant, "")
             except download.Cancelled:
                 self.sig.done.emit("", "Stopped.")
@@ -131,6 +147,7 @@ class SetupDialog(QDialog):
             for b in self.choice.buttons():
                 b.setEnabled(True)
             self.gpu.setEnabled(True)
+            self.vision.setEnabled(True)
             self.go.setEnabled(True)
             self.go.setText("Try again")
             return
@@ -140,8 +157,10 @@ class SetupDialog(QDialog):
         c["llama_variant"] = variant
         c["brain"] = "local"
         c.save()
-        self.status.setText("Done! Martin's brain works (%s)." % ("graphics card" if variant == "vulkan" and
-                                                                  self.gpu.isChecked() else "processor"))
+        self.status.setText("Done! Martin's brain works (%s)%s." % (
+            "graphics card" if variant == "vulkan" and self.gpu.isChecked() else "processor",
+            ", and he can see pictures" if models.vision_installed(self.selected()) else ""))
+        self._vision_label()
         self.close_btn.setText("Close")
         self.finished_ok.emit()
 

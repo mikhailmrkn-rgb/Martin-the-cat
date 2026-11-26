@@ -75,6 +75,8 @@ class SettingsDialog(QDialog):
         form.addRow("Martin's brain", self.brain)
         m = models.MODELS[config["model"]]
         state = "ready" if models.ready(config["model"], config["llama_variant"]) else "not downloaded yet"
+        if state == "ready":
+            state += ", sees pictures" if models.vision_installed(config["model"]) else ", can't see pictures yet"
         row = QHBoxLayout()
         row.addWidget(QLabel("%s (%s)" % (m["label"].split(" - ")[0], state)))
         setup_btn = QPushButton("Set up / change…")

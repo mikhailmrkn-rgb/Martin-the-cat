@@ -7,13 +7,14 @@ sends clicks to their visible pixels, so the empty parts never get in the way.
 import math
 import os
 import re
+import tempfile
 import time
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
-                           QPixmap, QRadialGradient, QRegion)
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextBrowser,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QKeySequence, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap, QRadialGradient, QRegion)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QTextBrowser, QVBoxLayout, QWidget)
 
 UI_FONT = "Segoe UI"
 
@@ -500,11 +501,19 @@ class SpeechBubble(QWidget):
         p.end()
 
 
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff")
+ATTACH_FILTER = ("Files Martin can read (*.docx *.xlsx *.pptx *.pdf *.txt *.md *.csv *.json *.html *.png *.jpg "
+                 "*.jpeg *.gif *.bmp *.webp);;Pictures (*.png *.jpg *.jpeg *.gif *.bmp *.webp);;All files (*)")
+MAX_ATTACH = 6
+
+
 class ChatBox(QWidget):
     """The "Ask anything…" box: a short conversation with Martin above the input.
-    It grows upwards as the conversation gets longer; Martin sits on top of it."""
+    It grows upwards as the conversation gets longer; Martin sits on top of it.
+    Files can be added to a message with 📎, by dropping them on the box, or by pasting
+    (a copied picture or copied files)."""
 
-    submitted = Signal(str)
+    submitted = Signal(str, list)      # (text, attached file paths)
     closed = Signal()
     setup_requested = Signal()
 
@@ -515,9 +524,12 @@ class ChatBox(QWidget):
         super().__init__()
         _setup_overlay(self, focusable=True)
         self.setWindowTitle("Ask Martin")
+        self.setAcceptDrops(True)
         self.history = []
         self._hist_i = 0
-        self.entries = []            # [(kind, text)]: user / martin / tool / note
+        self.entries = []            # [(kind, text)]: user / files / martin / tool / note / made
+        self.attachments = []        # files waiting to go with the next message
+        self.paste_folder = os.path.join(tempfile.gettempdir(), "Martin the Cat pasted")
         self._answer_open = False
         self.status = ""
         lay = QVBoxLayout(self)
@@ -544,7 +556,7 @@ class ChatBox(QWidget):
         self.brain_label.setStyleSheet("color:#8e8e96;font:11px '%s';" % UI_FONT)
         top.addWidget(self.brain_label)
         lay.addLayout(top)
-        self.log = QTextBrowser()
+        self.log = _ChatLog()
         self.log.setOpenExternalLinks(True)
         self.log.setFrameShape(QFrame.NoFrame)
         self.log.setFocusPolicy(Qt.NoFocus)
@@ -556,11 +568,31 @@ class ChatBox(QWidget):
             "QScrollBar::handle:vertical{background:rgba(255,255,255,0.25);border-radius:3px;min-height:20px;}"
             "QScrollBar::add-line,QScrollBar::sub-line{height:0;}" % UI_FONT)
         self.log.document().setDocumentMargin(2)
+        self.log.setAcceptDrops(False)
         self.log.hide()
         lay.addWidget(self.log)
+        self.chips = QLabel("")
+        self.chips.setWordWrap(True)
+        self.chips.setTextFormat(Qt.RichText)
+        self.chips.setStyleSheet("color:#d9b27c;font:12px '%s';" % UI_FONT)
+        self.chips.linkActivated.connect(self._chip_clicked)
+        self.chips.hide()
+        lay.addWidget(self.chips)
         row = QHBoxLayout()
         row.setSpacing(8)
+        self.attach_btn = QPushButton("📎")
+        self.attach_btn.setCursor(Qt.PointingHandCursor)
+        self.attach_btn.setFocusPolicy(Qt.NoFocus)
+        self.attach_btn.setFixedSize(28, 28)
+        self.attach_btn.setToolTip("Add files or pictures (you can also drop them here or paste them)")
+        self.attach_btn.setStyleSheet(
+            "QPushButton{color:#bdbdc6;background:transparent;border:none;font:16px '%s';}"
+            "QPushButton:hover{background:rgba(255,255,255,0.10);border-radius:8px;}" % UI_FONT)
+        self.attach_btn.clicked.connect(self.pick_files)
+        row.addWidget(self.attach_btn)
         self.edit = QLineEdit()
+        self.edit.setAcceptDrops(False)
+        self.edit.installEventFilter(self)
         self.edit.setPlaceholderText("Ask anything…")
         self.edit.setMaxLength(2000)
         self.edit.setStyleSheet(
@@ -601,10 +633,97 @@ class ChatBox(QWidget):
             self.hide()
             self.closed.emit()
 
+    # ---- attachments ------------------------------------------------------------------
+    def add_attachments(self, paths):
+        added = 0
+        for p in paths:
+            p = os.path.normpath(p)
+            if os.path.isfile(p) and p not in self.attachments and len(self.attachments) < MAX_ATTACH:
+                self.attachments.append(p)
+                added += 1
+        self._show_chips()
+        return added
+
+    def remove_attachment(self, i):
+        if 0 <= i < len(self.attachments):
+            self.attachments.pop(i)
+        self._show_chips()
+
+    def _chip_clicked(self, link):
+        if link.startswith("remove:"):
+            self.remove_attachment(int(link[7:]))
+
+    def _show_chips(self):
+        chips = []
+        for i, p in enumerate(self.attachments):
+            icon = "🖼️" if p.lower().endswith(IMAGE_EXT) else "📄"
+            chips.append("%s %s <a href='remove:%d' style='color:#8e8e96;text-decoration:none;'>✕</a>" % (
+                icon, html_escape(_short(os.path.basename(p))), i))
+        self.chips.setText("&nbsp;&nbsp;&nbsp;".join(chips))
+        self.chips.setVisible(bool(chips))
+        self.edit.setPlaceholderText("Ask about the file…" if chips else "Ask anything…")
+        self._fit()
+
+    def pick_files(self):
+        start = os.path.dirname(self.attachments[-1]) if self.attachments else os.path.expanduser("~")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Give Martin files", start, ATTACH_FILTER)
+        self.add_attachments(paths)
+        self.open_box()
+
+    def paste(self):
+        """Ctrl+V: a copied picture or copied files are attached; text is pasted as usual."""
+        data = QApplication.clipboard().mimeData()
+        if data is None:
+            return False
+        files = [u.toLocalFile() for u in data.urls() if u.isLocalFile()] if data.hasUrls() else []
+        if files:
+            return self.add_attachments(files) > 0
+        if data.hasImage() and not data.hasText():
+            img = QImage(data.imageData())
+            if img.isNull():
+                return False
+            os.makedirs(self.paste_folder, exist_ok=True)
+            path = os.path.join(self.paste_folder, "pasted %s.png" % time.strftime("%Y-%m-%d %H%M%S"))
+            if img.save(path):
+                return self.add_attachments([path]) > 0
+        return False
+
+    def eventFilter(self, obj, e):
+        if obj is self.edit and e.type() == QEvent.KeyPress and e.matches(QKeySequence.Paste) and self.paste():
+            return True
+        return super().eventFilter(obj, e)
+
+    @staticmethod
+    def _dropped(e):
+        data = e.mimeData()
+        return [u.toLocalFile() for u in data.urls() if u.isLocalFile() and os.path.isfile(u.toLocalFile())] \
+            if data.hasUrls() else []
+
+    def dragEnterEvent(self, e):
+        if self._dropped(e):
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        if self._dropped(e):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        if self.add_attachments(self._dropped(e)):
+            e.acceptProposedAction()
+            self.open_box()
+
     # ---- the conversation -------------------------------------------------------------
-    def add_user(self, text):
+    def add_user(self, text, attachments=()):
         self._answer_open = False
-        self.entries.append(("user", text))
+        if text:
+            self.entries.append(("user", text))
+        if attachments:
+            self.entries.append(("files", "\n".join(attachments)))
+        self._render()
+
+    def add_made(self, path):
+        """A file Martin made or changed: a link that opens it."""
+        self.entries.append(("made", path))
         self._render()
 
     def add_note(self, text):
@@ -662,6 +781,13 @@ class ChatBox(QWidget):
                 parts.append("<p style='margin:1px 0;color:#d9b27c;font-size:12px;'>🐾 %s…</p>" % body)
             elif kind == "note":
                 parts.append("<p style='margin:2px 0;color:#8e8e96;font-size:12px;font-style:italic;'>%s</p>" % body)
+            elif kind == "files":
+                parts.append("<p style='margin:1px 0 2px 0;color:#9aa0a8;font-size:12px;'>%s</p>" % "<br>".join(
+                    _file_html(p, thumb=self.log.thumb) for p in text.split("\n")))
+            elif kind == "made":
+                folder = QUrl.fromLocalFile(os.path.dirname(text)).toString()
+                parts.append("<p style='margin:2px 0;font-size:13px;'>%s &nbsp;<a style='color:#8e8e96;"
+                             "font-size:11px;' href='%s'>show in folder</a></p>" % (_file_html(text, True), folder))
             elif text:
                 parts.append("<p style='margin:2px 0 4px 0;color:#f4f4f6;'>%s</p>" % body)
         if self.status:
@@ -679,6 +805,8 @@ class ChatBox(QWidget):
         else:
             self.log.document().setTextWidth(self.log.viewport().width() or (self.WIDTH - 40))
             want = self.base_height + 6 + min(self.MAX_LOG, int(self.log.document().size().height()) + 4)
+        if self.chips.isVisible():
+            want += self.chips.sizeHint().height() + 6
         if want != self.height():
             bottom = self.y() + self.height()
             self.setFixedHeight(want)
@@ -687,12 +815,16 @@ class ChatBox(QWidget):
     # ---- typing ---------------------------------------------------------------------
     def _send(self):
         text = self.edit.text().strip()
-        if not text:
+        files = [p for p in self.attachments if os.path.isfile(p)]
+        if not text and not files:
             return
-        self.history = (self.history + [text])[-20:]
-        self._hist_i = len(self.history)
+        if text:
+            self.history = (self.history + [text])[-20:]
+            self._hist_i = len(self.history)
         self.edit.clear()
-        self.submitted.emit(text)
+        self.attachments = []
+        self._show_chips()
+        self.submitted.emit(text, files)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
@@ -726,6 +858,50 @@ class ChatBox(QWidget):
 
 def html_escape(text):
     return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _short(name, n=34):
+    return name if len(name) <= n else name[:n - 12] + "…" + name[-11:]
+
+
+def _file_html(path, bold=False, thumb=None):
+    """A file in the chat: a small preview for pictures, else an icon; the name opens it."""
+    url = QUrl.fromLocalFile(path).toString()
+    name = html_escape(_short(os.path.basename(path), 46))
+    small = thumb(path) if thumb is not None and path.lower().endswith(IMAGE_EXT) else None
+    if small is not None:
+        return "<a href='%s'><img src='%s' height='%d'></a>" % (url, small[0], small[1])
+    style = "color:#8ab4f8;" + ("font-weight:600;" if bold else "")
+    return "📄 <a style='%s' href='%s'>%s</a>" % (style, url, name)
+
+
+class _ChatLog(QTextBrowser):
+    """The chat's text. Picture previews are made once and kept (the log is redrawn often
+    while an answer streams in, and photos can be big)."""
+    THUMB_HEIGHT = 72
+
+    def __init__(self):
+        super().__init__()
+        self._thumbs = {}            # path -> (url, height, QImage) or None
+
+    def thumb(self, path):
+        """-> (url, height) of a small preview of a picture file, or None."""
+        if path not in self._thumbs:
+            img = QImage(path)
+            if img.isNull():
+                self._thumbs[path] = None
+            else:
+                h = min(self.THUMB_HEIGHT, img.height())
+                small = img.scaledToHeight(min(img.height(), h * 2), Qt.SmoothTransformation)   # sharp on HiDPI
+                self._thumbs[path] = ("thumb:%d" % len(self._thumbs), h, small)
+        t = self._thumbs[path]
+        return (t[0], t[1]) if t else None
+
+    def loadResource(self, kind, url):
+        for t in self._thumbs.values():
+            if t and url.toString() == t[0]:
+                return t[2]
+        return super().loadResource(kind, url)
 
 
 def _linkify(text):

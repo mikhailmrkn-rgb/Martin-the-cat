@@ -2,8 +2,8 @@
 Builds "Martin the Cat.exe". Run it with "Build EXE.bat" (or: python build_exe.py).
 
 It makes a private Python environment in the "build" folder (so nothing gets
-installed into your main Python), installs PyInstaller + PySide6 + anthropic
-there, and packs everything into one .exe next to this file. Takes 2-4 minutes.
+installed into your main Python), installs PyInstaller + PySide6 + anthropic + the
+Office file libraries there, and packs everything into one .exe next to this file. Takes 2-4 minutes.
 """
 
 import os
@@ -16,9 +16,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD = os.path.join(HERE, "build")
 NAME = "Martin the Cat"
 IS_WINDOWS = sys.platform == "win32"
-PACKAGES = ["pyinstaller", "PySide6-Essentials", "anthropic"]
+PACKAGES = ["pyinstaller", "PySide6-Essentials", "anthropic", "python-docx", "openpyxl", "python-pptx", "pypdf",
+            "pillow"]
 # Qt pieces the app doesn't use - leaving them out keeps the .exe small.
-EXCLUDE = ["tkinter", "numpy", "PIL", "matplotlib", "scipy", "pandas", "IPython", "pytest",
+EXCLUDE = ["tkinter", "numpy", "matplotlib", "scipy", "pandas", "IPython", "pytest",
            "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtPdf", "PySide6.QtSvg", "PySide6.QtOpenGL",
            "PySide6.QtMultimedia", "PySide6.QtWebEngineCore", "PySide6.QtSql", "PySide6.QtTest",
            "PySide6.QtDesigner", "PySide6.QtHelp", "PySide6.QtXml", "PySide6.QtConcurrent"]
@@ -55,7 +56,7 @@ def get_python():
             py = sys.executable
     else:
         say("[1/3] Reusing the build environment from last time…")
-    say("[2/3] Installing PyInstaller, PySide6 and anthropic (first time: 1-2 minutes)…")
+    say("[2/3] Installing PyInstaller, PySide6, anthropic and the Office file libraries (first time: 1-2 minutes)…")
     extra = ["--user"] if py == sys.executable else []
     run([py, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--upgrade"] + extra + PACKAGES)
     return py
@@ -84,7 +85,9 @@ def main():
            "--add-data", assets + sep + os.path.join("martin", "assets"),
            "--hidden-import", "martin.selftest", "--hidden-import", "martin.settings_dialog",
            "--hidden-import", "martin.setup_dialog", "--hidden-import", "martin.ai.selftest",
-           "--collect-submodules", "anthropic.types"]
+           "--collect-submodules", "anthropic.types",
+           # Word and PowerPoint files start from the templates inside these packages
+           "--collect-data", "docx", "--collect-data", "pptx"]
     if os.path.exists(icon):
         cmd += ["--icon", icon]
     for mod in EXCLUDE:

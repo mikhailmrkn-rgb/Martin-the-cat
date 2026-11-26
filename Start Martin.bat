@@ -8,9 +8,9 @@ py -3 --version >nul 2>&1 && set "PY=py -3"
 if not defined PY (python --version >nul 2>&1 && set "PY=python")
 if not defined PY goto nopython
 
-%PY% -c "import PySide6, anthropic" >nul 2>&1
+%PY% -c "import PySide6, anthropic, docx, openpyxl, pptx, pypdf, PIL" >nul 2>&1
 if not errorlevel 1 goto run
-echo Installing PySide6 and anthropic (first run only)...
+echo Installing PySide6, anthropic and the Office file libraries (first run only)...
 %PY% -m pip install --user --disable-pip-version-check -r requirements.txt
 if errorlevel 1 %PY% -m pip install --disable-pip-version-check -r requirements.txt
 

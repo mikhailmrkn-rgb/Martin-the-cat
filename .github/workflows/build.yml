@@ -21,7 +21,7 @@ jobs:
       - name: Install test tools
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libegl1 libxkbcommon0 libfontconfig1 libgl1 libdbus-1-3
-          pip install PySide6-Essentials pytest
+          pip install -r requirements.txt pytest
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
@@ -44,6 +44,8 @@ jobs:
         with:
           path: ai-cache
           key: martin-ai-${{ hashFiles('martin/ai/models.py') }}
+      - name: Install the file libraries
+        run: pip install python-docx openpyxl python-pptx pypdf pillow
       - name: Test the AI brain
         run: python -m martin.ai.selftest
       - uses: actions/upload-artifact@v4
@@ -52,6 +54,7 @@ jobs:
           name: Martin-ai-selftest
           path: |
             ai-selftest-report.txt
+            ai-selftest-files/
             ai-cache/server.log
 
   exe:

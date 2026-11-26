@@ -9,13 +9,15 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QObject, QPointF, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QAction, QCursor, QGuiApplication, QIcon
+from PySide6.QtCore import QMarginsF, QObject, QPointF, QThread, QTimer, Qt, Signal
+from PySide6.QtGui import QAction, QCursor, QFont, QGuiApplication, QIcon, QPageLayout, QPageSize, QPdfWriter, \
+    QTextDocument
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import __version__, brain, winapi
 from .ai import models as ai_models
+from .ai import office
 from .ai import tools as ai_tools
 from .ai.agent import Assistant
 from .config import APP_NAME, Config, app_dir
@@ -42,6 +44,42 @@ def sprite_dir():
     if os.path.exists(os.path.join(custom, "cat.json")):
         return custom
     return os.path.join(resource_dir(), "cat")
+
+
+def local_dir(*parts):
+    """%LOCALAPPDATA%\\Martin the Cat\\… (big or throwaway files: pasted pictures, backups)."""
+    path = os.path.join(os.path.dirname(ai_models.ai_dir()), *parts)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _clean_old(folder, days):
+    try:
+        for e in os.scandir(folder):
+            if e.is_file() and time.time() - e.stat().st_mtime > days * 86400:
+                os.remove(e.path)
+    except OSError:
+        pass
+
+
+def write_pdf(markdown, path):
+    """Markdown -> a PDF (A4), with Qt's own text layout and PDF writer."""
+    doc = QTextDocument()
+    font = QFont("Segoe UI")
+    font.setPointSizeF(11)
+    doc.setDefaultFont(font)
+    title = os.path.splitext(os.path.basename(path))[0]
+    doc.setHtml(office.markdown_to_html(markdown, title))
+    writer = QPdfWriter(path)
+    writer.setPageSize(QPageSize(QPageSize.A4))
+    writer.setPageMargins(QMarginsF(18, 18, 18, 18), QPageLayout.Millimeter)
+    writer.setTitle(title)
+    writer.setCreator("Martin the Cat")
+    doc.print_(writer)
+    del writer                      # finishes the file
+    if not os.path.isfile(path) or os.path.getsize(path) < 200:
+        raise IOError("the PDF couldn't be written")
+    return True
 
 
 class _Bridge(QObject):
@@ -93,6 +131,15 @@ class AppToolContext(ai_tools.ToolContext):
     def cat(self, action):
         return self.app.on_gui(lambda: self.app.ai_cat(action))
 
+    def backups_folder(self):
+        return local_dir("backups")
+
+    def make_pdf(self, markdown, path):
+        return self.app.on_gui(lambda: write_pdf(markdown, path))
+
+    def file_made(self, path):
+        self.app.on_gui(lambda: self.app.chat.add_made(path))
+
 
 class MartinTheCatApp(QObject):
     def __init__(self, qapp, selftest=False):
@@ -127,6 +174,8 @@ class MartinTheCatApp(QObject):
         self.cat = CatWindow(self.sim, sdir)
         self.bubble = SpeechBubble()
         self.chat = ChatBox()
+        self.chat.paste_folder = local_dir("pasted")
+        _clean_old(self.chat.paste_folder, days=7)
         self.clock = TimerClock()
         self.clock.set_scale(self.config["size"] / 150.0)
         self.toy = ToySim(radius=self.config["size"] * 0.11)
@@ -430,17 +479,28 @@ class MartinTheCatApp(QObject):
                 "variant": cfg["llama_variant"], "api_key": winapi.unprotect(cfg["api_key"]),
                 "cat_name": cfg["cat_name"], "status": self.status_text()}
 
-    def on_message(self, text):
-        self.chat.add_user(text)
+    def can_see(self):
+        """Martin can look at pictures (Claude always can; the built-in model needs its picture reader)."""
+        return self.config["brain"] == "claude" or ai_models.vision_installed(self.config["model"])
+
+    def on_message(self, text, attachments=()):
+        attachments = list(attachments or [])
+        self.chat.add_user(text, attachments)
         if self.ai_ready():
-            if self.assistant.ask(text, self.ai_settings()):
+            pictures = [p for p in attachments if p.lower().endswith(tuple(ai_tools.IMAGE_EXT))]
+            if pictures and len(pictures) == len(attachments) and not self.can_see():
+                self.reply("I can't see pictures yet - I need my eyes first (a one-time download of about "
+                           "%.1f GB). Opening the setup…" % ai_models.MODELS[self.config["model"]]["mmproj_gb"])
+                QTimer.singleShot(600, self.open_ai_setup)
+                return
+            if self.assistant.ask(text, self.ai_settings(), attachments):
                 self._answer = ""
                 self.chat.start_answer()
                 self.bubble.dismiss()
             else:
                 self.chat.add_note(brain.say("busy"))
             return
-        intent = brain.parse(text)
+        intent = brain.parse(text) if not attachments else None
         if intent is not None:
             self.reply(self.perform(intent))
             return
@@ -497,10 +557,14 @@ class MartinTheCatApp(QObject):
                 "take_screenshot": "taking a screenshot", "system_info": "checking the PC",
                 "media": "pressing %(action)s", "window": "%(action)s window %(target)s",
                 "computer": "%(action)s", "run_powershell": "running a command", "timer": "timer: %(action)s",
-                "set_reminder": "setting a reminder", "distractions": "updating the chase list", "cat": "%(action)s"}
+                "set_reminder": "setting a reminder", "distractions": "updating the chase list", "cat": "%(action)s",
+                "create_file": "making %(name)s.%(file_type)s", "edit_file": "changing %(path)s",
+                "view_image": "looking at %(path)s", "look_at_screen": "looking at the screen"}
+        if "path" in args:
+            args = dict(args, path=os.path.basename(str(args["path"]).rstrip("\\/")) or args["path"])
         try:
             return nice.get(name, name) % {k: str(v)[:60] for k, v in dict(args, **{
-                k: "" for k in ("name", "url", "query", "expression", "path", "action", "target")
+                k: "" for k in ("name", "url", "query", "expression", "path", "action", "target", "file_type")
                 if k not in args}).items()}
         except (KeyError, TypeError, ValueError):
             return name

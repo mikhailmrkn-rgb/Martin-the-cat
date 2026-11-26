@@ -10,20 +10,30 @@ Everything here runs on a worker thread. `emit(kind, data)` reports progress:
 "done" (final answer) and "error" (message).
 """
 
+import base64
 import datetime as _dt
+import io
 import json
 import logging
+import mimetypes
+import os
 import re
 import threading
 import time
 
-from . import models, tools
+from . import models, office, tools
 from .server import LocalServer, ServerError
 
 log = logging.getLogger(__name__)
-MAX_STEPS = 6
+MAX_STEPS = 8
 KEEP_MESSAGES = 24
 FORGET_AFTER = 30 * 60
+IMAGE_SIDE = 1600              # pictures are shrunk to this many pixels (long side) before the AI sees them
+IMAGE_TOKENS = 1500            # roughly what one picture costs the local model
+PREVIEW_CHARS = 4000           # how much of an attached document goes straight into the message
+WORKING = {"create_file": "Writing the file…", "edit_file": "Changing the file…"}
+NO_EYES = ("error: you can't see pictures right now - your picture reader isn't installed. Tell the user to "
+           "open Settings, click 'Set up / change…' and tick 'Let Martin see pictures'.")
 
 PERSONA = """You are {name}, a playful lilac Burmese kitten who lives on the user's Windows desktop - \
 and also a capable personal assistant. You answer questions and you DO things on this PC with your tools.
@@ -33,7 +43,13 @@ How to work:
 - Never say you did something unless a tool result says it worked. If a tool fails, say so briefly.
 - For current facts, news, prices or anything you're unsure about, use web_search and answer from the results.
 - For arithmetic use calculate. For the weather use get_weather.
-- Keep answers short: one to three sentences, unless the user asks for detail or a list.
+- To make a document, spreadsheet, presentation or other file, call create_file with the complete content. \
+To change an existing file, call edit_file; read it first if its content isn't in the conversation yet.
+- Files the user attaches are listed in their message with their content; attached pictures are shown to you. \
+view_image looks at a picture file and look_at_screen at the screen.
+- For questions or maths in a picture: read every question carefully, then answer each one, numbered, with a \
+short working. Use calculate for arithmetic you're not sure of.
+- Keep answers short: one to three sentences, unless the user asks for detail, a list or the answers to questions.
 - Plain text only, no markdown headings or tables.
 - Always reply in the language the user wrote in.
 - A little cat charm (an occasional "mrrp") is welcome, but be useful first."""
@@ -52,6 +68,138 @@ def _trim(history):
     history = history[-KEEP_MESSAGES:]
     while history and history[0].get("role") != "user":
         history.pop(0)
+    return _forget_old_pictures(history)
+
+
+# ---- attachments and pictures ------------------------------------------------------------------
+def is_image(path):
+    return os.path.splitext(path)[1].lower() in tools.IMAGE_EXT
+
+
+def encode_image(path, max_side=IMAGE_SIDE):
+    """-> (mime type, base64 text). Shrinks big pictures and turns them upright."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        Image = None
+    if Image is not None:
+        try:
+            with Image.open(path) as im:
+                im = ImageOps.exif_transpose(im)
+                im.thumbnail((max_side, max_side))
+                if im.mode in ("RGBA", "LA", "P"):
+                    im = im.convert("RGBA")
+                    flat = Image.new("RGB", im.size, "white")
+                    flat.paste(im, mask=im.getchannel("A"))
+                    im = flat
+                buf = io.BytesIO()
+                im.convert("RGB").save(buf, "JPEG", quality=90)
+                return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            log.exception("couldn't shrink %s", path)
+    with open(path, "rb") as f:
+        data = f.read()
+    return mimetypes.guess_type(path)[0] or "image/png", base64.b64encode(data).decode("ascii")
+
+
+def describe_attachments(paths, can_see=True):
+    """-> (text to put before the user's message, [picture paths to show the model])"""
+    notes, pictures = [], []
+    budget = 2 * PREVIEW_CHARS
+    for path in paths:
+        name = os.path.basename(path)
+        if not os.path.isfile(path):
+            notes.append("[Attached %s - but the file is gone]" % path)
+        elif is_image(path):
+            if can_see:
+                pictures.append(path)
+                notes.append("[Attached picture: %s]" % path)
+            else:
+                notes.append("[Attached picture: %s - %s]" % (path, NO_EYES[7:]))
+        else:
+            kind = office.KINDS.get(office.ext_of(path), (office.ext_of(path) or "a").upper() + " file")
+            try:
+                text = office.read(path).strip()
+            except Exception as e:
+                text = "(couldn't read it: %s)" % e
+            cut = max(500, min(PREVIEW_CHARS, budget))
+            if len(text) > cut:
+                text = text[:cut] + "\n…(more - read_file shows the rest)"
+            budget -= len(text)
+            notes.append("[Attached %s: %s]\n%s\n[end of %s]" % (kind, path, text, name))
+    return "\n\n".join(notes), pictures
+
+
+def _has_pictures(content):
+    if not isinstance(content, list):
+        return False
+    for part in content:
+        if isinstance(part, dict) and (part.get("type") in ("image_url", "image") or
+                                       (part.get("type") == "tool_result" and _has_pictures(part.get("content")))):
+            return True
+    return False
+
+
+def _forget_old_pictures(history, keep=1):
+    """Pictures stay in the conversation for the last `keep` messages that had them; older ones
+    become a short note (each picture costs a lot of the model's memory)."""
+    seen, out = 0, []
+    for msg in reversed(history):
+        if _has_pictures(msg.get("content")):
+            seen += 1
+            if seen > keep:
+                msg = dict(msg, content=_without_pictures(msg["content"]))
+        out.append(msg)
+    return list(reversed(out))
+
+
+def _without_pictures(content):
+    parts = []
+    for part in content:
+        if isinstance(part, dict) and part.get("type") in ("image_url", "image"):
+            parts.append({"type": "text", "text": "[a picture you saw earlier]"})
+        elif isinstance(part, dict) and part.get("type") == "tool_result" and isinstance(part.get("content"), list):
+            parts.append(dict(part, content=_without_pictures(part["content"])))
+        else:
+            parts.append(part)
+    return parts
+
+
+def _openai_pictures(paths):
+    return [{"type": "image_url", "image_url": {"url": "data:%s;base64,%s" % encode_image(p)}} for p in paths]
+
+
+def _claude_pictures(paths):
+    out = []
+    for p in paths:
+        mime, data = encode_image(p)
+        out.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}})
+    return out
+
+
+def _tokens(messages):
+    n = 0
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") in ("image_url", "image"):
+                    n += IMAGE_TOKENS
+                else:
+                    n += len(json.dumps(part, ensure_ascii=False)) // 3
+        else:
+            n += len(str(content or "")) // 3
+        n += len(json.dumps(m.get("tool_calls", ""), ensure_ascii=False)) // 3 + 4
+    return n
+
+
+def _fit(history, new, budget):
+    """Drops the oldest messages until the conversation fits in the model's memory."""
+    history = list(history)
+    while history and _tokens(history + new) > budget:
+        history.pop(0)
+        while history and history[0].get("role") != "user":
+            history.pop(0)
     return history
 
 
@@ -70,13 +218,14 @@ class Assistant:
         self._lock = threading.Lock()
 
     # ---- control ------------------------------------------------------------------
-    def ask(self, text, settings):
-        """settings: brain, model, use_gpu, api_key, cat_name, status. False if still busy."""
+    def ask(self, text, settings, attachments=()):
+        """settings: brain, model, use_gpu, api_key, cat_name, status. attachments: file paths
+        the user added to the message. False if still busy."""
         if self.busy:
             return False
         self.busy = True
         self.cancel.clear()
-        threading.Thread(target=self._run, args=(text, dict(settings)), daemon=True).start()
+        threading.Thread(target=self._run, args=(text, dict(settings), list(attachments)), daemon=True).start()
         return True
 
     def reset(self):
@@ -110,15 +259,15 @@ class Assistant:
             log.exception("background start failed")
 
     # ---- the loop -----------------------------------------------------------------------
-    def _run(self, text, settings):
+    def _run(self, text, settings, attachments=()):
         try:
             if time.monotonic() - self._last > FORGET_AFTER:
                 self.reset()
             self._last = time.monotonic()
             if settings.get("brain") == "claude":
-                answer = self._ask_claude(text, settings)
+                answer = self._ask_claude(text, settings, attachments)
             else:
-                answer = self._ask_local(text, settings)
+                answer = self._ask_local(text, settings, attachments)
             self.emit("done", answer or "Mrrp?")
         except ServerError as e:
             log.warning("local AI error: %s", e)
@@ -132,27 +281,31 @@ class Assistant:
     def _local_server(self, settings):
         key, gpu = settings["model"], settings.get("use_gpu", True)
         s = self.server
-        if s is None or s.model_key != key or s.use_gpu != gpu:
+        new_eyes = s is not None and s.running() and not s.had_eyes and models.vision_installed(key)
+        if s is None or s.model_key != key or s.use_gpu != gpu or new_eyes:   # (restart to use new eyes)
             if s is not None:
                 s.stop()
             self.server = s = LocalServer(key, gpu, settings.get("variant"))
         s.ensure_started(status=lambda t: self.emit("status", t))
         return s
 
-    def _ask_local(self, text, settings):
+    def _ask_local(self, text, settings, attachments=()):
         server = self._local_server(settings)
         system = LOCAL_SYSTEM.format(name=settings.get("cat_name", "Martin"),
                                      now=_dt.datetime.now().strftime("%A %d %B %Y, %H:%M"),
                                      status=settings.get("status", "not running"))
         with self._lock:
             history = list(self._history)
-        new = [{"role": "user", "content": text}]
+        new = [{"role": "user", "content": self._user_content(text, attachments, server.vision, _openai_pictures)}]
         schemas = tools.openai_schemas()
+        budget = models.CONTEXT_TOKENS - 4096 - len(json.dumps(schemas)) // 3 - len(system) // 3
         answer = ""
         for _ in range(MAX_STEPS):
+            history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
             content, calls = server.chat(messages, schemas, cancel=self.cancel, sampling=settings.get("sampling"),
-                                         on_text=lambda t: self.emit("delta", strip_think(t)))
+                                         on_text=lambda t: self.emit("delta", strip_think(t)),
+                                         on_call=lambda name: name in WORKING and self.emit("status", WORKING[name]))
             content = strip_think(content)
             if self.cancel.is_set():
                 answer = content
@@ -165,13 +318,34 @@ class Assistant:
                         "tool_calls": [{"id": c["id"], "type": "function",
                                         "function": {"name": c["name"], "arguments": c["arguments"]}}
                                        for c in calls]})
+            pictures = []
             for c in calls:
-                new.append({"role": "tool", "tool_call_id": c["id"], "content": self._call(c["name"], c["arguments"])})
+                result = self._call(c["name"], c["arguments"])
+                if getattr(result, "images", None):
+                    if server.vision:
+                        pictures += result.images
+                    else:
+                        result = NO_EYES
+                new.append({"role": "tool", "tool_call_id": c["id"], "content": str(result)})
+            if pictures:   # tool results can only be text: the pictures follow as a message of their own
+                new.append({"role": "user", "content": _openai_pictures(pictures) + [
+                    {"type": "text", "text": "(This is what the tool showed: %s)" %
+                     ", ".join(os.path.basename(p) for p in pictures)}]})
         else:
             answer = "I got a bit tangled up there. Could you say that another way?"
         with self._lock:
             self._history = _trim(history + new)
         return answer
+
+    @staticmethod
+    def _user_content(text, attachments, can_see, pictures_fn):
+        if not attachments:
+            return text
+        notes, pictures = describe_attachments(attachments, can_see)
+        if not text.strip():
+            text = "(The user sent only this.)"
+        text = notes + "\n\n" + text
+        return (pictures_fn(pictures) + [{"type": "text", "text": text}]) if pictures else text
 
     def _call(self, name, arguments):
         try:
@@ -184,7 +358,7 @@ class Assistant:
     # ---- Claude (optional) ------------------------------------------------------------------
     CLAUDE_MODEL = "claude-opus-5-5"
 
-    def _ask_claude(self, text, settings):
+    def _ask_claude(self, text, settings, attachments=()):
         import anthropic
         key = settings["api_key"]
         system = PERSONA.format(name=settings.get("cat_name", "Martin"))
@@ -200,7 +374,14 @@ class Assistant:
         if len(messages) > 40:
             messages = []
         now = _dt.datetime.now().strftime("%A %d %B %Y, %H:%M")
-        messages.append({"role": "user", "content": "[now: %s; timer: %s]\n%s" % (now, settings.get("status"), text)})
+        content = self._user_content(text, attachments, True, _claude_pictures)
+        stamp = "[now: %s; timer: %s]\n" % (now, settings.get("status"))
+        if isinstance(content, list):
+            content[-1]["text"] = stamp + content[-1]["text"]
+        else:
+            content = stamp + content
+        messages = _forget_old_pictures(messages, keep=2)
+        messages.append({"role": "user", "content": content})
         texts = []
         for _ in range(MAX_STEPS):
             self.emit("status", "Thinking…")
@@ -222,8 +403,12 @@ class Assistant:
                 continue
             if response.stop_reason != "tool_use" or not calls:
                 break
-            results = [{"type": "tool_result", "tool_use_id": c.id, "content": self._call(c.name, dict(c.input or {}))}
-                       for c in calls]
+            results = []
+            for c in calls:
+                result = self._call(c.name, dict(c.input or {}))
+                pictures = getattr(result, "images", None)
+                results.append({"type": "tool_result", "tool_use_id": c.id, "content": (
+                    [{"type": "text", "text": str(result)}] + _claude_pictures(pictures)) if pictures else str(result)})
             messages.append({"role": "user", "content": results})
         else:
             messages = []

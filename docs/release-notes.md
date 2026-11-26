@@ -2,6 +2,12 @@
 
 Windows may say *"Windows protected your PC"* because the .exe isn't code-signed. Click **More info → Run anyway**.
 
+### What's new in 2.1
+- **Martin makes documents.** Ask for a Word document, an Excel spreadsheet, a PowerPoint presentation, a PDF, or a text, CSV, HTML or JSON file. Martin writes it, saves it in `Documents\Martin Files` and opens it. Spreadsheets get real formulas, and presentations get speaker notes.
+- **Give Martin files.** Click **📎**, drop files on the chat box, or paste them with **Ctrl+V**. Martin reads Word, Excel, PowerPoint, PDF and text files and can change them: replace text, add paragraphs, rows or slides, delete things, or set spreadsheet cells. The original stays as it was; the result is saved next to it as *"name (edited)"*.
+- **Martin can see pictures.** Paste a screenshot or attach a photo of your maths homework and Martin reads the questions and answers them. Martin can also look at your screen when you ask. On the built-in AI this needs a one-time extra download of about 0.7 GB (the setup asks); with the Claude brain it just works.
+- Files Martin makes or changes show up in the chat as links, with *show in folder*.
+
 ### What's new in 2.0.2
 - **A toy!** A ball of yarn lies in the corner of the screen.
   - Pick it up and Martin runs underneath it, stands up and jumps to bat at it.

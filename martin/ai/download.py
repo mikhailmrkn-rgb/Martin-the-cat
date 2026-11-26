@@ -61,22 +61,47 @@ def fetch(url, dest, progress=None, cancel=None):
     return dest
 
 
-def resolve_model_url(key):
+def repo_files(repo):
+    """File names in a Hugging Face repo ([] if it can't be reached)."""
+    try:
+        with _open("https://huggingface.co/api/models/%s" % repo, timeout=15) as r:
+            info = json.load(r)
+        return [s["rfilename"] for s in info.get("siblings", [])]
+    except Exception:
+        return []
+
+
+def _url(repo, name):
+    return "https://huggingface.co/%s/resolve/main/%s" % (repo, urllib.parse.quote(name))
+
+
+def resolve_model_url(key, files=None):
     """URL of the model file. Looks the exact file name up in the Hugging Face
     repo (so a renamed file still works); falls back to the expected name."""
     m = models.MODELS[key]
     name = m["file"]
-    try:
-        with _open("https://huggingface.co/api/models/%s" % m["repo"], timeout=15) as r:
-            info = json.load(r)
-        files = [s["rfilename"] for s in info.get("siblings", [])]
-        wanted = [f for f in files if f.endswith(".gguf") and models.QUANT.lower() in f.lower()
-                  and "mmproj" not in f.lower() and "/" not in f]
-        if name not in files and wanted:
-            name = sorted(wanted, key=len)[0]
-    except Exception:
-        pass
-    return "https://huggingface.co/%s/resolve/main/%s" % (m["repo"], urllib.parse.quote(name))
+    files = repo_files(m["repo"]) if files is None else files
+    wanted = [f for f in files if f.endswith(".gguf") and models.QUANT.lower() in f.lower()
+              and "mmproj" not in f.lower() and "/" not in f]
+    if name not in files and wanted:
+        name = sorted(wanted, key=len)[0]
+    return _url(m["repo"], name)
+
+
+def pick_mmproj(files):
+    """The picture reader to download: F16 if there is one, else BF16, F32, or any."""
+    found = [f for f in files if "mmproj" in f.lower() and f.lower().endswith(".gguf") and "/" not in f]
+    for want in ("f16", "bf16", "f32"):
+        for f in sorted(found, key=len):
+            if re.search(r"(^|[-_.])%s\.gguf$" % want, f.lower()):
+                return f
+    return sorted(found, key=len)[0] if found else None
+
+
+def resolve_mmproj_url(key, files=None):
+    m = models.MODELS[key]
+    files = repo_files(m["repo"]) if files is None else files
+    return _url(m["repo"], pick_mmproj(files) or models.MMPROJ_FILE)
 
 
 def install_model(key, progress=None, cancel=None):
@@ -88,6 +113,18 @@ def install_model(key, progress=None, cancel=None):
         if f.read(4) != b"GGUF":
             os.remove(dest)
             raise IOError("the downloaded file isn't a model - try again")
+    return dest
+
+
+def install_mmproj(key, progress=None, cancel=None):
+    dest = models.mmproj_path(key)
+    if models.vision_installed(key):
+        return dest
+    fetch(resolve_mmproj_url(key), dest, progress, cancel)
+    with open(dest, "rb") as f:
+        if f.read(4) != b"GGUF":
+            os.remove(dest)
+            raise IOError("the downloaded file isn't a picture reader - try again")
     return dest
 
 
