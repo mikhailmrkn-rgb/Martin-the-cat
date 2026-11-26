@@ -437,7 +437,16 @@ def edit_xlsx(path, out, cells=None, replace=(), append="", delete=(), new_conte
 
 
 # ---- PowerPoint -------------------------------------------------------------------------------
+def _slide_title(text):
+    """'Slide 2: Why cats purr' -> 'Why cats purr' (a bare 'Slide 2' stays)."""
+    text = plain(text).strip()
+    m = re.match(r"^slide\s*\d+\s*[:.)\-–—]\s*(.+)$", text, re.I)
+    return m.group(1).strip() if m else text
+
+
 def parse_slides(text):
+    """Slides are separated by --- lines; a heading as big as the slide's title (e.g. the
+    next '# …') also starts a new slide, since small models often leave the --- out."""
     slides, cur = [], None
     for raw in str(text).replace("\r\n", "\n").split("\n"):
         line = raw.rstrip()
@@ -446,14 +455,20 @@ def parse_slides(text):
                 slides.append(cur)
             cur = None
             continue
-        if cur is None:
-            cur = {"title": "", "points": [], "notes": "", "images": []}
         s = line.strip()
+        m = re.match(r"^(#{1,6})\s+(.*)$", s)
+        if m and cur is not None and cur["title"] and len(m.group(1)) <= cur["level"]:
+            slides.append(cur)
+            cur = None
+        if cur is None:
+            cur = {"title": "", "points": [], "notes": "", "images": [], "level": 6}
         if not s:
             continue
-        m = re.match(r"^#{1,6}\s+(.*)$", s)
         if m and not cur["title"]:
-            cur["title"] = plain(m.group(1))
+            cur["title"], cur["level"] = _slide_title(m.group(2)), len(m.group(1))
+            continue
+        if m:                                   # a smaller heading inside a slide: a bold point
+            cur["points"].append((0, "**%s**" % plain(m.group(2))))
             continue
         m = re.match(r"^(notes?|speaker notes?)\s*:\s*(.*)$", s, re.I)
         if m:

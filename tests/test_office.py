@@ -192,3 +192,13 @@ def test_dry_run_still_runs_chosen_tools(tmp_path):
     ctx.dry_run, ctx.real_tools = True, ("create_file",)
     assert tools.execute("create_file", {"file_type": "txt", "name": "a", "content": "b"}, ctx).startswith("Made")
     assert tools.execute("write_note", {"title": "a", "text": "b"}, ctx).startswith("(dry run)")
+
+
+def test_slides_without_separators():
+    """What the real model wrote in the Windows test: '# Slide N' headings and no --- lines."""
+    slides = office.parse_slides("# Slide 1\nCats are independent.\n\n# Slide 2: Affection\nThey cuddle.\n## Also\n"
+                                 "- purring\n\n# Slide 3\nThey purr.\nNotes: smile")
+    assert [s["title"] for s in slides] == ["Slide 1", "Affection", "Slide 3"]
+    assert slides[1]["points"] == [(0, "They cuddle."), (0, "**Also**"), (0, "purring")]
+    assert slides[2]["notes"] == "smile"
+    assert len(office.parse_slides("# A\n- a\n---\n# B\n## b2\n---\n# C")) == 3
