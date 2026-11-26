@@ -186,12 +186,15 @@ class Show:
             else:
                 env.press_start()
             if not (yield from self._until(env.start_open, 3.0)):
-                raise Fallback("the Start menu didn't open")
+                raise Fallback("the Start menu didn't open (focus: %s)" % env.describe_focus())
         yield from self._wait(0.45)                  # Start search gets ready
-        yield from self._type(text, env.start_open, self.sim.x, avoid=env.focus_rect(), enter_after=0.8)
-        if not (yield from self._until(lambda: not env.start_open(), 8.0)):
+        log.info("Start is open, typing %r (focus: %s)", text, env.describe_focus())
+        yield from self._type(text, env.start_open, self.sim.x, avoid=env.focus_rect(), enter_after=0.9)
+        log.info("pressed Enter in Start search (focus: %s)", env.describe_focus())
+        if not (yield from self._until(lambda: not env.start_open(), 5.0)):
             env.send_key(VK_ESCAPE)
-            raise Fallback("Start search didn't open it")
+            raise Fallback("Start search didn't open it (focus: %s)" % env.describe_focus())
+        log.info("Start search opened it (focus: %s)", env.describe_focus())
         return "Martin pressed the Start button and typed “%s”" % text
 
     def _browser(self, text):

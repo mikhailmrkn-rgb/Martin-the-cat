@@ -519,6 +519,10 @@ if IS_WINDOWS:
         _fields_ = [("type", wt.DWORD), ("u", _INPUTUNION)]
 
     user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+    user32.VkKeyScanExW.argtypes = [wt.WCHAR, wt.HKL]
+    user32.VkKeyScanExW.restype = ctypes.c_short
+    user32.GetKeyboardLayout.argtypes = [wt.DWORD]
+    user32.GetKeyboardLayout.restype = wt.HKL
     user32.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
     user32.FindWindowW.restype = wt.HWND
     user32.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
@@ -534,15 +538,32 @@ def _send(events):
     return user32.SendInput(len(events), arr, ctypes.sizeof(INPUT)) == len(events)
 
 
+def _layout():
+    """Keyboard layout of the window that has the focus (what the keys mean there)."""
+    hwnd = user32.GetForegroundWindow()
+    tid = user32.GetWindowThreadProcessId(hwnd, None) if hwnd else 0
+    return user32.GetKeyboardLayout(tid)
+
+
 def type_text(text):
-    """Types text into whatever has the keyboard focus (as Unicode, so any language works)."""
+    """Types text into whatever has the keyboard focus. Each character is pressed as the real key
+    (with Shift etc.) on the current keyboard layout, like a person typing - the Start menu only
+    starts searching for real key presses. Characters the layout doesn't have are sent as Unicode."""
     if not IS_WINDOWS:
         return False
+    hkl = _layout()
     events = []
-    data = str(text).encode("utf-16-le")
-    for i in range(0, len(data), 2):
-        unit = int.from_bytes(data[i:i + 2], "little")
-        events += [(0, unit, 0x4), (0, unit, 0x4 | 0x2)]   # KEYEVENTF_UNICODE, + KEYUP
+    for ch in str(text):
+        code = user32.VkKeyScanExW(ch, hkl) if len(ch.encode("utf-16-le")) == 2 else -1
+        if code != -1 and (code & 0xFF) not in (0xFF,):
+            vk, shift = code & 0xFF, (code >> 8) & 0xFF
+            mods = [m for bit, m in ((1, 0x10), (2, VK_CONTROL), (4, 0x12)) if shift & bit]
+            events += [(m, 0, 0) for m in mods] + [(vk, 0, 0), (vk, 0, 0x2)] + [(m, 0, 0x2) for m in reversed(mods)]
+        else:
+            data = ch.encode("utf-16-le")
+            for i in range(0, len(data), 2):
+                unit = int.from_bytes(data[i:i + 2], "little")
+                events += [(0, unit, 0x4), (0, unit, 0x4 | 0x2)]   # KEYEVENTF_UNICODE, + KEYUP
     return _send(events) if events else True
 
 
@@ -568,6 +589,18 @@ def foreground_raw():
         return int(hwnd), _class(hwnd), _process(_pid(hwnd)), _frame(hwnd)
     except Exception:
         return None
+
+
+def describe_focus():
+    """For the log: which window has the keyboard focus."""
+    fg = foreground_raw()
+    if not fg:
+        return "nothing"
+    try:
+        title = _text(fg[0])[:60]
+    except Exception:
+        title = ""
+    return "%s %r (%s) %s" % (fg[2], title, fg[1], fg[3])
 
 
 def start_menu_open():

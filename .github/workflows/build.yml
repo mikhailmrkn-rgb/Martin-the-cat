@@ -73,6 +73,7 @@ jobs:
           $p = Start-Process -FilePath ".\Martin the Cat.exe" -ArgumentList "--selftest" -PassThru -Wait
           if (Test-Path selftest-report.txt) { Get-Content selftest-report.txt } else { "no report written" }
           if (Test-Path selftest-home\martin.log) { "---- log ----"; Get-Content selftest-home\martin.log -Tail 60 }
+          if (Test-Path selftest-shots.txt) { "---- screenshots (base64 JPEG) ----"; Get-Content selftest-shots.txt }
           if ($p.ExitCode -ne 0) { throw "self-test failed (exit code $($p.ExitCode))" }
       - uses: actions/upload-artifact@v4
         if: always()

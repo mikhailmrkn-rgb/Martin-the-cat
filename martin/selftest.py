@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
 
 from . import brain, winapi
@@ -238,11 +238,16 @@ class SelfTest:
     def poll_show(self):
         a = self.app
         waited = time.monotonic() - self.show_t0
+        n = 2 - len(self.shows)
         if a.keyboard.isVisible() and len(a.show.typed) >= 3 and not self.show_shot:
             self.show_shot = True
-            n = 2 - len(self.shows)
             self._screenshot("selftest-typing-%d.png" % n)
             a.keyboard.grab().save("selftest-keyboard-%d.png" % n)
+            self._shot_for_log("show %d typing" % n)
+        if a.show.active and a.show.typed and not a.keyboard.showing and not getattr(self, "_enter_shot", 0) == n:
+            self._enter_shot = n
+            self._shot_for_log("show %d after Enter" % n)
+            QTimer.singleShot(1500, lambda: self._shot_for_log("show %d 1.5 s after Enter" % n))
         result = self.show_out.get("r")
         found = self.show_found() if result is not None else []
         if result is not None and (found or waited > 90 or time.monotonic() - self.show_done_t > 10):
@@ -259,6 +264,22 @@ class SelfTest:
         QTimer.singleShot(250, self.poll_show)
 
     # ---- helpers -------------------------------------------------------------------------
+    def _shot_for_log(self, label):
+        """A small screenshot as text (JPEG, base64), printed in the build log: the CI machine's
+        files can't always be fetched, but its log can."""
+        try:
+            import base64
+            from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+            img = QGuiApplication.primaryScreen().grabWindow(0).toImage().scaledToWidth(760, Qt.SmoothTransformation)
+            data = QByteArray()
+            buf = QBuffer(data)
+            buf.open(QIODevice.WriteOnly)
+            img.save(buf, "JPEG", 55)
+            with open("selftest-shots.txt", "a", encoding="ascii") as f:
+                f.write("SHOT %s|%s\n" % (label.replace("|", "/"), base64.b64encode(bytes(data)).decode("ascii")))
+        except Exception:
+            log.exception("screenshot for the log failed")
+
     def _screenshot(self, name):
         try:
             QGuiApplication.primaryScreen().grabWindow(0).save(name)

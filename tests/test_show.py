@@ -88,6 +88,9 @@ class Win:
     def focus_rect(self):
         return (560, 300, 1040, 852)
 
+    def describe_focus(self):
+        return self.fg
+
     def focused(self, hwnd):
         return self.fg == "chrome.exe" and hwnd == BROWSER
 

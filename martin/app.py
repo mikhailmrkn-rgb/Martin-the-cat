@@ -189,6 +189,9 @@ class ShowEnv:
     def start_open(self):
         return winapi.start_menu_open()
 
+    def describe_focus(self):
+        return winapi.describe_focus()
+
     def press_start(self):
         winapi.send_key(winapi.VK_LWIN)
 
