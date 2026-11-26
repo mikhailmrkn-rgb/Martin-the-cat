@@ -57,6 +57,11 @@ CASES = [  # (prompt, check(answer, calls) -> bool, required)
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):   # Windows consoles default to cp1252: keep Cyrillic printable
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=models.DEFAULT_MODEL, choices=sorted(models.MODELS))
     ap.add_argument("--gpu", action="store_true")
