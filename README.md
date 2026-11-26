@@ -1,9 +1,11 @@
 # 🐾 Martin the Cat
 
-Martin is a little Burmese kitten who lives on your Windows desktop and helps you focus. Martin walks along the taskbar and climbs onto your windows. Click Martin and type in the **Ask anything…** box. Ask for help focusing and Martin starts a focus timer, then curls up next to it. If you open YouTube or Instagram during a focus session, Martin jumps onto that window and swats it away.
+Martin is a little Burmese kitten who lives on your Windows desktop. Martin is also a real AI assistant. Click Martin and type in the **Ask anything…** box: questions get answers, and requests get done on your PC. *"open Spotify and play something"*, *"find my tax PDF from last year"*, *"what's the weather in Moscow tomorrow?"* and *"remind me to stretch in 30 minutes"* all work. The AI runs on your own computer: private, free, and it works offline.
+
+Ask for help focusing and Martin starts a focus timer, then lies down next to it. If you open YouTube or Instagram during the session, Martin jumps onto that window and swats it away.
 
 <p align="center">
-  <img src="docs/preview.png" width="760" alt="Left: Martin sitting on a dark 'Ask anything' chat box. Right: Martin curled up next to a cream alarm clock showing 25:00 on the taskbar">
+  <img src="docs/preview.png" width="760" alt="Left: Martin sitting on the dark chat box, which shows 'opening Spotify…', 'checking the weather…' and Martin's answers. Right: Martin lying next to a cream alarm clock showing 25:00 on the taskbar">
   <br><sub>Made from a simulated desktop (not a real screenshot)</sub>
 </p>
 
@@ -30,15 +32,27 @@ Get **`Martin the Cat.exe`** from the [**Releases**](../../releases/latest) page
 
 Things you can type: `help me focus`, `focus 50`, `study for an hour`, `break`, `pause`, `resume`, `stop`, `how long left`, `stats`, `block reddit`, `unblock youtube`, `block discord.exe`, `what's blocked`, `nap`, `wake up`, `come here`, `your name is Mochi`. Some Russian phrases work too (`помоги сосредоточиться 40 минут`, `перерыв`, `стоп`).
 
-### Ask Martin anything (optional)
+## The AI
 
-Add a **Claude API key** in Settings (get one at [console.anthropic.com](https://console.anthropic.com/)). Martin then answers anything you type, in a cat's voice. Martin can also start and stop timers and edit the block list, e.g. *"I have an exam tomorrow, keep me off Reddit"*. This uses Claude Opus 5.5 with low effort to keep replies quick. Requests go out with Anthropic's server-side refusal fallback turned on (`fallbacks: "default"`).
+The first time you chat, Martin offers to download the brain: a one-time download of about 2.7 GB, with a progress bar. After that, everything runs on your PC.
 
-The key is stored encrypted for your Windows account with DPAPI. The usage is billed to your Anthropic account. Without a key, all the commands above still work.
+| | |
+| --- | --- |
+| **Model** | [**Qwen3.5 4B**](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) (Q4_K_M GGUF, Apache-2.0). It's the strongest small model for tool calling in independent tests ([1](https://www.jdhodges.com/blog/local-llms-on-tool-calling-2026-pt1-local-lm/), [2](https://vdf.ai/blog/best-local-llm-for-agents-tool-calling/)), and it speaks many languages, including Russian. Settings also offer **Qwen3.5 2B** (1.3 GB, for older PCs) and **Qwen3.5 9B** (5.7 GB, needs a strong PC). |
+| **Engine** | [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`, MIT). The Vulkan build uses any recent NVIDIA, AMD or Intel graphics card and falls back to the processor. |
+| **Memory** | About 4 GB while loaded. The model loads when you open the chat and unloads after 20 quiet minutes. |
+| **Files** | `%LOCALAPPDATA%\Martin the Cat\ai` |
+| **Or use Claude** | In Settings, switch the brain to Claude and add your API key ([console.anthropic.com](https://console.anthropic.com/)). It's smarter, uses your Anthropic account, and the key is stored encrypted with DPAPI. Requests use Claude Opus 5.5 at low effort, with Anthropic's server-side refusal fallback turned on (`fallbacks: "default"`). |
+
+**What Martin can do on your PC:** open apps (desktop and Store apps) and websites, search the web, check the weather, calculate, find, open and read files (txt, docx, csv, code…), write notes to `Documents\Martin Notes`, read and write the clipboard, take screenshots, play, pause or skip music, set the volume, list, focus, minimize or close windows, show the desktop, lock the PC, set reminders, run the focus timer and edit the distraction list. For anything else, Martin can run a **PowerShell command**.
+
+**Safety:** shutting down, restarting, sleep, opening program files (.exe, .bat…) and every PowerShell command show you exactly what will happen and wait for your **Yes**. PowerShell can be turned off completely in Settings.
+
+Without the AI set up, Martin still understands simple commands: `focus 50`, `break`, `pause`, `stop`, `stats`, `block reddit`, `nap`, `your name is Mochi`.
 
 ## Settings and files
 
-Name, size, focus and break length, the distraction list and what Martin does about it, the chime, start with Windows, and the API key. Everything lives in `%APPDATA%\Martin the Cat` (*Open app folder* in the menu).
+Name, size, focus and break length, the distraction list and what Martin does about it, the chime, start with Windows, the AI brain (built-in model, graphics card, PowerShell permission) and the Claude key. Everything lives in `%APPDATA%\Martin the Cat` (*Open app folder* in the menu).
 
 **Use a different cat:** run `tools/make_sprites.py` on your own photos. Then put the resulting `cat.json` + PNGs in `%APPDATA%\Martin the Cat\cat\`.
 
@@ -57,6 +71,7 @@ You need Windows 10 or 11 and Python 3.10+.
 - **Platforms:** a few times a second it lists the visible windows (`EnumWindows`, DWM frame bounds, cloaked and tool windows skipped). Each window's top edge is something to stand on wherever no window in front covers it. When you move a window Martin rides along. When you close it Martin falls.
 - **Behaviour:** a small state machine in [`martin/sim.py`](martin/sim.py) (walk, jump arcs, gravity, squash and stretch, peek, sleep, swat). It's plain Python, so it's tested without a screen.
 - **Distractions:** during focus it checks the foreground window's title and program name once a second.
+- **AI:** [`martin/ai`](martin/ai). `server.py` starts `llama-server` on 127.0.0.1 and streams OpenAI-style chat completions with tool calls. `tools.py` holds the 20 PC tools. `agent.py` runs the model → tools → model loop.
 
 ## Making a release
 
@@ -69,7 +84,13 @@ pip install PySide6-Essentials pytest
 pytest tests          # on Linux: QT_QPA_PLATFORM=offscreen pytest tests
 ```
 
-On every push GitHub runs the tests, builds the .exe on Windows and runs `Martin the Cat.exe --selftest` on a real Windows desktop. The self-test starts the app, checks the see-through click-through window and types *"help me focus for 30 minutes"*. It then opens a fake *Instagram* window in another process and checks that Martin minimizes it. Its report and screenshots are kept as the **Martin-selftest** artifact.
+On every push GitHub runs three test jobs:
+
+1. **Unit tests on Linux.** These include a fake `llama-server` that checks streamed tool calls and the agent loop, plus tests for resumable downloads.
+2. **The real AI on Windows** (`python -m martin.ai.selftest`). It downloads llama.cpp and Qwen3.5 4B, starts them without a graphics card, and checks that Martin opens Notepad when asked and gets 23 × 47 right. A few more prompts are only reported. Tools run as a dry run, so nothing on the test PC changes.
+3. **The .exe on a real Windows desktop** (`Martin the Cat.exe --selftest`). It checks the see-through click-through window, the chat and the focus timer. It also opens a fake *Instagram* window in another process and checks that Martin minimizes it.
+
+Reports are kept as the **Martin-ai-selftest** and **Martin-selftest** artifacts.
 
 ## License
 

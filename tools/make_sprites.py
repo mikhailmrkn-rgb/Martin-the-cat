@@ -37,26 +37,14 @@ except ImportError:  # pragma: no cover - only needed when re-making the sprites
 # is the same size in every pose. "bg_boxes" are (x0, y0, x1, y1) boxes in the
 # original photo that contain no cat. "faces" is where the cat looks/walks.
 POSES = {
-    "sit": {"photo": "9458a50b", "height": 380, "faces": "left"},
-    "sit_front": {"photo": "f511ac92", "height": 390, "faces": "front", "fuzz": 70,
-                  "bg_boxes": [(0, 1150, 175, 1616)]},
-    "walk": {"photo": "65b03822", "height": 520, "faces": "right",
-             "bg_boxes": [(1565, 0, 1932, 2576), (1300, 1770, 1932, 2576), (1330, 1700, 1932, 1800),
-                          (1480, 1660, 1932, 1900)],
-             # (box, "cool"|"warm", R-B threshold): drop strap/teddy coloured pixels in a box
-             "reject": [((1380, 1550, 1932, 2000), "cool", 12)]},
-    "approach": {"photo": "f5c70832", "height": 450, "faces": "front"},
-    "curl": {"photo": "a460c5a6", "height": 270, "faces": "front",
-             "bg_boxes": [(1285, 1030, 1512, 1165)],
-             "bg_polys": [[(140, 400), (700, 400), (700, 520), (690, 700), (620, 722), (520, 736), (450, 750),
-                           (380, 766), (300, 783), (240, 798), (140, 818)]],
-             "reject": [((140, 420, 700, 800), "warm", 62), ((1240, 1000, 1512, 1260), "cool", 8)]},
-    "peek": {"photo": "cc873b6a", "height": 290, "faces": "front", "edge_fade": "left,bottom"},
-    "peek_sleep": {"photo": "7f5a1ef3", "height": 290, "faces": "front", "edge_fade": "left,bottom",
-                   "align_to": "peek"},
+    "sit": {"photo": "sit", "height": 380, "faces": "front", "thin_lines": True},
+    "doze": {"photo": "doze", "height": 380, "faces": "front", "thin_lines": True, "align_to": "sit"},
+    "lie": {"photo": "lie", "height": 290, "faces": "right"},
+    "walk": {"photo": "walk", "height": 330, "faces": "front"},
+    "stand": {"photo": "stand", "height": 640, "faces": "front"},
 }
-AVATAR = {"photo": "ab7dfeb1", "box": (190, 300, 990, 1100)}   # square around the face
-REFERENCE = "cc873b6a"   # best-lit photo: the others are colour-matched to it
+AVATAR = {"photo": "sit", "box": (590, 460, 1200, 1070)}   # square around the face
+REFERENCE = "sit"   # best-lit photo: the others are colour-matched to it
 
 
 def load_photo(folder, stem):
@@ -101,6 +89,14 @@ def largest_component(binary):
         return binary
     biggest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
     return (labels == biggest).astype(np.uint8)
+
+
+def drop_thin_lines(alpha, width=13):
+    """Removes thin stripes (tile grout, cables) touching the cat; fur edges stay soft."""
+    solid = (alpha > 0.5).astype(np.uint8)
+    opened = cv2.morphologyEx(solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (width, width)))
+    near = cv2.dilate(largest_component(opened), np.ones((9, 9), np.uint8)).astype(np.float32)
+    return alpha * cv2.GaussianBlur(near, (0, 0), 3)
 
 
 def keep_main_blob(alpha):
@@ -222,6 +218,8 @@ def main():
             bad = warmth < thr if kind == "cool" else warmth > thr
             bad = cv2.dilate(bad.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
             alpha[y0:y1, x0:x1][bad] = 0
+        if p.get("thin_lines"):   # floor-tile grout lines the model kept: open them away
+            alpha = drop_thin_lines(alpha)
         alpha = keep_main_blob(alpha)
         if p.get("fuzz"):
             alpha = np.where(alpha * 255 < p["fuzz"], 0, alpha)

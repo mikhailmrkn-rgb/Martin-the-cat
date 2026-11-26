@@ -96,7 +96,8 @@ def test_peek_cycle_finishes():
     assert sim.state == "peek"
     run(sim, 1.0, plats)
     hidden, _ = sim.peek_offset()
-    assert abs(hidden - 0.2) < 1e-6
+    assert abs(hidden - 0.45) < 1e-6
+    assert sim.look()["hidden"] == hidden
     sim.wake()
     run(sim, 2.0, plats)
     assert sim.state in ("idle", "walk") and sim.peek is None
@@ -111,7 +112,7 @@ def test_focus_mode_goes_home():
     sim.mode, sim.home = "focus", 1300
     sim.refresh()
     run(sim, 30, plats)
-    assert abs(sim.x - 1300) < 1 and sim.pose in ("curl", "sit", "sit_front")
+    assert abs(sim.x - 1300) < 1 and sim.pose in ("lie", "sit", "doze")
 
 
 def test_long_random_run_stays_sane():

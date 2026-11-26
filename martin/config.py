@@ -22,7 +22,12 @@ DEFAULTS = {
     "distractions": DEFAULT_DISTRACTIONS,
     "sound": True,
     "start_with_windows": False,
-    "api_key": "",               # stored encrypted with Windows DPAPI (see winapi.protect)
+    "brain": "local",            # "local" (AI model on this PC) or "claude" (API key)
+    "model": "qwen3.5-4b",       # which local model (see ai/models.py)
+    "use_gpu": True,
+    "llama_variant": "",         # llama.cpp build that worked here ("vulkan" or "cpu")
+    "allow_commands": True,      # Martin may run PowerShell commands (always asks first)
+    "api_key": "",               # Claude key, stored encrypted with Windows DPAPI (see winapi.protect)
     "stats": {},                 # "YYYY-MM-DD" -> {"focus_minutes", "sessions", "blocked"}
     "welcomed": False,
 }
@@ -70,6 +75,15 @@ class Config:
         d["distractions"] = [str(x).strip().lower() for x in d["distractions"] if str(x).strip()]
         name = str(d.get("cat_name") or "").strip()
         d["cat_name"] = name[:24] or "Martin"
+        if d.get("brain") not in ("local", "claude"):
+            d["brain"] = "local"
+        from .ai.models import MODELS, DEFAULT_MODEL
+        if d.get("model") not in MODELS:
+            d["model"] = DEFAULT_MODEL
+        if d.get("llama_variant") not in ("", "vulkan", "cpu"):
+            d["llama_variant"] = ""
+        d["use_gpu"] = bool(d.get("use_gpu", True))
+        d["allow_commands"] = bool(d.get("allow_commands", True))
         if not isinstance(d.get("stats"), dict):
             d["stats"] = {}
 

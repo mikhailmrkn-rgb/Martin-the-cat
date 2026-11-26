@@ -1,58 +1,42 @@
 {
  "sit": {
   "file": "sit.png",
-  "w": 373,
+  "w": 333,
   "h": 380,
-  "ground_x": 175,
+  "ground_x": 180,
   "ground_y": 372,
-  "faces": "left"
- },
- "sit_front": {
-  "file": "sit_front.png",
-  "w": 247,
-  "h": 390,
-  "ground_x": 106,
-  "ground_y": 383,
   "faces": "front"
+ },
+ "doze": {
+  "file": "doze.png",
+  "w": 333,
+  "h": 380,
+  "ground_x": 181,
+  "ground_y": 372,
+  "faces": "front"
+ },
+ "lie": {
+  "file": "lie.png",
+  "w": 846,
+  "h": 290,
+  "ground_x": 500,
+  "ground_y": 282,
+  "faces": "right"
  },
  "walk": {
   "file": "walk.png",
-  "w": 276,
-  "h": 520,
-  "ground_x": 124,
-  "ground_y": 512,
-  "faces": "right"
- },
- "approach": {
-  "file": "approach.png",
-  "w": 314,
-  "h": 450,
-  "ground_x": 146,
-  "ground_y": 441,
+  "w": 245,
+  "h": 330,
+  "ground_x": 126,
+  "ground_y": 322,
   "faces": "front"
  },
- "curl": {
-  "file": "curl.png",
-  "w": 356,
-  "h": 270,
-  "ground_x": 161,
-  "ground_y": 262,
-  "faces": "front"
- },
- "peek": {
-  "file": "peek.png",
-  "w": 263,
-  "h": 290,
-  "ground_x": 124,
-  "ground_y": 279,
-  "faces": "front"
- },
- "peek_sleep": {
-  "file": "peek_sleep.png",
-  "w": 263,
-  "h": 290,
-  "ground_x": 136,
-  "ground_y": 278,
+ "stand": {
+  "file": "stand.png",
+  "w": 234,
+  "h": 640,
+  "ground_x": 117,
+  "ground_y": 627,
   "faces": "front"
  }
 }

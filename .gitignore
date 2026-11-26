@@ -15,3 +15,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+
+# AI downloads made by the self-test
+ai-cache/
+ai-selftest-report.txt

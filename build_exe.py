@@ -83,6 +83,7 @@ def main():
            "--log-level", "WARN", "--paths", HERE,
            "--add-data", assets + sep + os.path.join("martin", "assets"),
            "--hidden-import", "martin.selftest", "--hidden-import", "martin.settings_dialog",
+           "--hidden-import", "martin.setup_dialog", "--hidden-import", "martin.ai.selftest",
            "--collect-submodules", "anthropic.types"]
     if os.path.exists(icon):
         cmd += ["--icon", icon]

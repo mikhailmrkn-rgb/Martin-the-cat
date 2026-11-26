@@ -27,8 +27,35 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: pytest -q tests
 
-  exe:
+  # The real AI on a real Windows PC: downloads llama.cpp and the Qwen model (cached between
+  # runs), starts it without a graphics card, and checks it answers and calls Martin's tools.
+  ai:
     needs: test
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      MARTIN_AI_DIR: ${{ github.workspace }}\ai-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ai-cache
+          key: martin-ai-${{ hashFiles('martin/ai/models.py') }}
+      - name: Test the AI brain
+        run: python -m martin.ai.selftest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Martin-ai-selftest
+          path: |
+            ai-selftest-report.txt
+            ai-cache/server.log
+
+  exe:
+    needs: [test, ai]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

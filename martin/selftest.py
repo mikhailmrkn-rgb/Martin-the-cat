@@ -14,7 +14,8 @@ import time
 from PySide6.QtCore import QPoint, QTimer
 from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
 
-from . import brain, claude, winapi
+from . import brain, winapi
+from .ai import tools as ai_tools
 from .focus import FOCUS
 
 log = logging.getLogger("martin.selftest")
@@ -91,11 +92,21 @@ class SelfTest:
                            detail="hit=%s cat=%s" % (hit_clear, hwnd))
             self.check("cat landed somewhere", a.sim.state != "fall", detail="state=%s y=%.0f" % (a.sim.state, a.sim.y))
             self.check("found the taskbar edge", any(p.kind == "floor" for p in a.platforms))
-            self.check("Claude support is bundled", claude.available(), required=getattr(sys, "frozen", False))
-            if claude.available():
+            try:
                 import anthropic
                 client = anthropic.Anthropic(api_key="sk-ant-selftest")
-                self.check("Claude client loads", client.beta.messages is not None, required=False)
+                ok = client.beta.messages is not None
+            except Exception as e:
+                ok = False
+                log.warning("anthropic not usable: %s", e)
+            self.check("Claude support is bundled", ok, required=getattr(sys, "frozen", False))
+            self.check("AI tools load", len(ai_tools.openai_schemas()) >= 15 and
+                       "= 1081" in ai_tools.execute("calculate", {"expression": "23*47"}, ai_tools.ToolContext()))
+            info = ai_tools.execute("system_info", {}, ai_tools.ToolContext())
+            self.check("AI can read the PC's facts", "Memory" in info or not winapi.IS_WINDOWS, detail=info[:120])
+            apps = ai_tools.installed_apps()
+            self.check("AI can list installed apps", bool(apps) or not winapi.IS_WINDOWS, required=False,
+                       detail="%d apps, e.g. %s" % (len(apps), ", ".join(a for a, _ in apps[:4])))
             self.check("API key encryption round-trip",
                        winapi.unprotect(winapi.protect("sk-ant-test-123")) == "sk-ant-test-123")
         except Exception as e:

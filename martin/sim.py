@@ -115,7 +115,7 @@ def _arc_height(y0, y1, apex):
     return (lo + hi) / 2
 
 
-IDLE_POSES = ("sit", "sit_front", "curl")
+IDLE_POSES = ("sit", "lie", "doze")
 
 
 class CatSim:
@@ -148,6 +148,7 @@ class CatSim:
         self.peek = None
         self.effects = []                # [(kind, start_clock)]
         self.idle_count = 0
+        self.happy_until = 0.0
 
     # ---- sizes ---------------------------------------------------------------
     def set_size(self, size):
@@ -187,7 +188,7 @@ class CatSim:
         self.platform = None
         self.vy = 0.0
         self.jump = None
-        self._enter("fall", "approach")
+        self._enter("fall", "stand")
 
     # ---- plans -------------------------------------------------------------------
     def go_to(self, x, platform=None, then=None):
@@ -240,7 +241,7 @@ class CatSim:
             if kind == "swat":
                 self.swat_fn = step[1]
                 self.swat_fired = False
-                self._enter("swat", "walk")
+                self._enter("swat", "stand")
                 return
             if kind == "pose":
                 self.wait = step[2]
@@ -253,7 +254,7 @@ class CatSim:
                 step[1]()
                 continue
             if kind == "sleep":
-                self._enter("sleep", "curl")
+                self._enter("sleep", "doze")
                 return
             if kind == "peek":
                 self._start_peek()
@@ -269,7 +270,7 @@ class CatSim:
         self.peek = None
         self.x, self.y = x, y
         self.vx = self.vy = 0.0
-        self._enter("drag", "approach")
+        self._enter("drag", "stand")
 
     def drag_to(self, x, y, dt):
         if self.state != "drag":
@@ -285,20 +286,20 @@ class CatSim:
             return
         self.vx = max(-1400.0, min(1400.0, self.vx * 0.6))
         self.vy = max(-900.0, min(600.0, self.vy * 0.4))
-        self._enter("fall", "approach")
+        self._enter("fall", "stand")
 
     def sleep(self):
         self.plan = []
         if self.state in ("idle", "walk", "swat", "peek"):
             self.peek = None
-            self._enter("sleep", "curl")
+            self._enter("sleep", "doze")
         else:
             self.plan = [("sleep",)]
 
     def wake(self):
         if self.state == "sleep":
             self.land_t = 0.0
-            self._enter("idle", "sit_front")
+            self._enter("idle", "sit")
             self.wait = self.rng.uniform(2.0, 4.0)
         if self.state == "peek" and self.peek:
             self.peek["phase"] = "wake"
@@ -314,8 +315,9 @@ class CatSim:
     def pet(self):
         self.effects.append(("hearts", self.clock))
         if self.state in ("idle", "sleep"):
-            self._enter("idle", "sit_front")
+            self._enter("idle", "sit")
             self.wait = 3.0
+        self.happy_until = self.clock + 1.6    # eyes closed with pleasure
 
     def chase(self, platform, x, on_swat):
         """Goes to `x` on `platform` (a distracting window's title bar, or the floor
@@ -395,7 +397,7 @@ class CatSim:
         self.jump = {"x0": self.x, "y0": self.y, "x1": x, "y1": platform.y, "T": duration,
                      "H": _arc_height(self.y, platform.y, apex), "p": platform, "crouch": 0.12}
         self.platform = None
-        self._enter("jump", "walk")
+        self._enter("jump", "stand")
 
     def _u_jump(self, dt):
         j = self.jump
@@ -469,17 +471,11 @@ class CatSim:
         if floor is None:
             self._arrive()
             return
-        w, _ = self.dims("peek")
-        gx = self.meta["peek"]["ground_x"] * self.scale
         self.platform = floor
-        side = -1 if self.x - floor.x1 < floor.x2 - self.x else 1
-        # the photo's cut-off side (its left) goes past the screen edge; mirrored on the right edge
-        self.x = floor.x1 - 0.1 * w + gx if side < 0 else floor.x2 + 0.1 * w - gx
         self.y = floor.y
-        self.facing = -side
         self.peek = {"phase": "rise", "t": 0.0, "stay": self.rng.uniform(6, 12),
-                     "doze": self.rng.uniform(12, 30), "side": side}
-        self._enter("peek", "peek")
+                     "doze": self.rng.uniform(12, 30), "side": 0}
+        self._enter("peek", "sit")
 
     def _u_peek(self, dt):
         pk = self.peek
@@ -504,51 +500,46 @@ class CatSim:
             self.wait = self.rng.uniform(2, 5)
 
     def peek_offset(self):
-        """(how far below the edge the sprite is pushed, 0..1 of its height; sleep blend 0..1)."""
+        """(how far below the taskbar edge the sprite is pushed, 0..1 of its height; dozing 0/1)."""
         pk = self.peek
         if pk is None:
             return 0.0, 0.0
         ph, t = pk["phase"], pk["t"]
-        hidden = 0.2
+        hidden = 0.45          # only head and shoulders show over the edge
         if ph == "rise":
-            hidden = 0.2 + 0.8 * (1 - _ease_out(min(1.0, t / 0.8)))
+            hidden = 0.45 + 0.55 * (1 - _ease_out(min(1.0, t / 0.8)))
         elif ph == "sink":
-            hidden = 0.2 + 0.8 * min(1.0, t / 0.6) ** 2
-        blend = 0.0
-        if ph == "doze":
-            blend = min(1.0, t / 1.4)
-        elif ph == "wake":
-            blend = max(0.0, 1.0 - t / 0.5)
-        return hidden, blend
+            hidden = 0.45 + 0.55 * min(1.0, t / 0.6) ** 2
+        return hidden, 1.0 if ph == "doze" else 0.0
 
     # ---- choosing what to do next -------------------------------------------------------
     def _decide(self):
         self.idle_count += 1
         r = self.rng
         if self.mode == "sleep":
-            self._enter("sleep", "curl")
+            self._enter("sleep", "doze")
             return
         if self.mode == "chat":
-            self._enter("idle", "sit_front")
+            self._enter("idle", "sit")
             self.wait = r.uniform(3, 6)
             return
         if self.mode == "focus" and self.home is not None:
             floor = floor_for(self.platforms, self.home)
             if floor is not None and (self.platform is None or not self.platform.same(floor)
                                       or abs(self.x - self.home) > 6):
-                self.go_to(self.home, floor, then=[("face", 1), ("pose", "curl", r.uniform(25, 45))])
+                self.go_to(self.home, floor, then=[("face", 1), ("pose", "lie", r.uniform(25, 45))])
                 return
             self.facing = 1
-            pose = r.choices(["curl", "sit", "sit_front"], [6, 2, 1])[0]
+            pose = r.choices(["lie", "doze", "sit"], [6, 2, 1])[0]
             self._enter("idle", pose)
-            self.wait = r.uniform(25, 50) if pose == "curl" else r.uniform(6, 14)
+            self.wait = r.uniform(25, 50) if pose != "sit" else r.uniform(6, 14)
             return
         # free time: wander about
-        choice = r.choices(["sit", "sit_front", "walk", "curl", "explore", "peek"],
-                           [3.0, 1.5, 3.0, 1.0, 1.4, 0.6 if self.idle_count > 3 else 0.0])[0]
+        choice = r.choices(["sit", "doze", "walk", "lie", "explore", "peek"],
+                           [3.0, 0.8, 3.0, 1.6, 1.4, 0.6 if self.idle_count > 3 else 0.0])[0]
         if choice in IDLE_POSES:
             self._enter("idle", choice)
-            self.wait = r.uniform(5, 12) if choice != "curl" else r.uniform(15, 35)
+            self.wait = r.uniform(5, 12) if choice == "sit" else r.uniform(15, 35)
             if choice == "sit" and r.random() < 0.5:
                 self.facing = -self.facing
             return
@@ -566,13 +557,10 @@ class CatSim:
             spots = [p for p in spots if p is not None]
             if spots:
                 p = r.choice(spots)
-                self.go_to(r.uniform(p.x1, p.x2), p, then=[("pose", r.choice(["sit", "sit_front"]), r.uniform(5, 12))])
+                self.go_to(r.uniform(p.x1, p.x2), p, then=[("pose", r.choice(["sit", "lie"]), r.uniform(5, 12))])
                 return
         if choice == "peek" and self.platform is not None and self.platform.kind == "floor":
-            p = self.platform
-            near_left = self.x - p.x1 < p.x2 - self.x
-            edge = p.x1 + self.margin() if near_left else p.x2 - self.margin()
-            self.go_to(edge, p, then=[("peek",)])
+            self.do([("peek",)])     # peekaboo from behind the taskbar
             return
         self._enter("idle", "sit")
         self.wait = r.uniform(4, 9)
@@ -581,22 +569,27 @@ class CatSim:
     def look(self):
         """Pose, mirroring and squash/stretch for the renderer."""
         pose = self.pose
-        faces = self.meta[pose]["faces"]
-        flip = (faces == "left" and self.facing > 0) or (faces == "right" and self.facing < 0)
+        hidden = 0.0
         if self.state == "peek" and self.peek:
-            flip = self.peek["side"] > 0
+            hidden, dozing = self.peek_offset()
+            pose = "doze" if dozing else "sit"
+        elif pose == "sit" and self.clock < self.happy_until:
+            pose = "doze"
+        faces = self.meta[pose]["faces"]
+        flip = (faces == "left" and self.facing > 0) or (faces == "right" and self.facing < 0) or \
+            (faces == "front" and self.facing > 0)
         sx = sy = 1.0
         rot = 0.0
         lift = 0.0          # move up, in points
         c = self.clock
         if self.state in ("idle", "sleep") or (self.state == "peek"):
-            period, depth = (4.6, 0.02) if pose == "curl" else (3.3, 0.012)
+            period, depth = (4.6, 0.02) if pose in ("lie", "doze") else (3.3, 0.012)
             b = math.sin(2 * math.pi * c / period)
             sy, sx = 1 + depth * b, 1 - depth * 0.4 * b
         elif self.state == "walk":
             ph = self.walk_phase
             lift = abs(math.sin(ph * math.pi)) * 0.035 * self.size
-            rot = math.sin(ph * 2 * math.pi) * 1.6
+            rot = self.facing * 5 + math.sin(ph * 2 * math.pi) * 2.0
             sy = 1 + 0.015 * math.sin(ph * 2 * math.pi)
         elif self.state == "jump" and self.jump:
             if self.t < self.jump["crouch"]:
@@ -620,4 +613,4 @@ class CatSim:
             k = 1 - self.land_t / 0.2
             sy *= 1 - 0.13 * k
             sx *= 1 + 0.09 * k
-        return {"pose": pose, "flip": flip, "sx": sx, "sy": sy, "rot": rot, "lift": lift}
+        return {"pose": pose, "flip": flip, "sx": sx, "sy": sy, "rot": rot, "lift": lift, "hidden": hidden}

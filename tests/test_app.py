@@ -91,11 +91,47 @@ def test_commands_and_rendering(app):
             step(a, 3)       # mid-jump, the nap starts once the cat has landed
         assert check(), text
         assert a.bubble.text
-    a.on_message("what is the airspeed of a swallow")   # no API key: a friendly fallback
-    assert "Mrrp" in a.bubble.text or "help" in a.bubble.text or "cat" in a.bubble.text
+    a.on_message("what is the airspeed of a swallow")   # no AI set up yet: offers the setup
+    assert "brain" in a.bubble.text
     for w in (a.cat, a.chat, a.clock, a.bubble):
         img = w.grab().toImage()
         assert img.width() > 10 and img.height() > 10
     img = a.cat.grab().toImage()
     assert any(img.pixelColor(x, y).alpha() > 200 for x in range(0, img.width(), 4) for y in range(0, img.height(), 4))
     assert img.pixelColor(0, 0).alpha() == 0     # the window's corners are see-through
+
+
+def test_ai_answers_stream_into_the_chat(app):
+    a = app
+    step(a, 1)
+    a.open_chat()
+    a.chat.add_user("weather?")
+    a.chat.start_answer()
+    a._ai_event("tool", ("get_weather", {"location": "Moscow"}))
+    a._ai_event("delta", "Snow tomor")
+    a._flush_answer()
+    assert a.chat.entries[-1] == ("martin", "Snow tomor")
+    a._ai_event("done", "Snow tomorrow, -3°C. Wear a scarf! https://wttr.in/Moscow")
+    assert a.chat.entries[-2][0] == "tool" and a.chat.entries[-1][1].startswith("Snow tomorrow")
+    assert "<a " in a.chat.log.toHtml()
+    a.chat.close_box()
+    a._ai_event("done", "Reminder: tea!")      # chat closed: Martin says it
+    assert a.bubble.text == "Reminder: tea!"
+
+
+def test_tool_context_runs_on_the_gui_thread(app):
+    import threading
+    a = app
+    out = {}
+
+    def worker():
+        out["timer"] = a.tool_ctx.timer("focus", 15)
+        out["clip"] = a.tool_ctx.clipboard("write", "hello")
+    t = threading.Thread(target=worker)
+    t.start()
+    while t.is_alive():
+        a.qapp_.processEvents()
+    assert a.timer.phase == "focus" and "focus" in out["timer"]
+    assert a.tool_ctx.clipboard("read", "") == "hello"
+    assert "Reminder set" in a.add_reminder(5, "stretch")
+    assert "youtube" in a.ai_distractions("list", "")

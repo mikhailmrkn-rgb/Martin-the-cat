@@ -1,0 +1,248 @@
+"""The assistant: sends what the user typed to the model, runs the tools the model
+asks for, and loops until the model has an answer.
+
+Two brains share the same tools:
+- "local": a Qwen model on this PC via llama-server (default; private, free, offline)
+- "claude": Claude, with the user's own API key (optional)
+
+Everything here runs on a worker thread. `emit(kind, data)` reports progress:
+"status" (short text), "delta" (the answer so far), "tool" ((name, args)),
+"done" (final answer) and "error" (message).
+"""
+
+import datetime as _dt
+import json
+import logging
+import re
+import threading
+import time
+
+from . import models, tools
+from .server import LocalServer, ServerError
+
+log = logging.getLogger(__name__)
+MAX_STEPS = 6
+KEEP_MESSAGES = 24
+FORGET_AFTER = 30 * 60
+
+PERSONA = """You are {name}, a playful lilac Burmese kitten who lives on the user's Windows desktop - \
+and also a capable personal assistant. You answer questions and you DO things on this PC with your tools.
+
+How to work:
+- When the user asks you to do something on the computer, call the tool that does it. Don't explain how - do it.
+- Never say you did something unless a tool result says it worked. If a tool fails, say so briefly.
+- For current facts, news, prices or anything you're unsure about, use web_search and answer from the results.
+- For arithmetic use calculate. For the weather use get_weather.
+- Keep answers short: one to three sentences, unless the user asks for detail or a list.
+- Plain text only, no markdown headings or tables.
+- Always reply in the language the user wrote in.
+- A little cat charm (an occasional "mrrp") is welcome, but be useful first."""
+
+LOCAL_SYSTEM = PERSONA + "\n\nRight now: {now}. Timer: {status}."
+
+
+def strip_think(text):
+    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
+    if "<think>" in text:              # still thinking: show nothing of it
+        text = text.split("<think>")[0]
+    return text.strip()
+
+
+def _trim(history):
+    history = history[-KEEP_MESSAGES:]
+    while history and history[0].get("role") != "user":
+        history.pop(0)
+    return history
+
+
+class Assistant:
+    def __init__(self, executor, emit):
+        self.executor = executor      # executor(name, args) -> result text (thread-safe)
+        self.emit = emit
+        self.busy = False
+        self.server = None
+        self.cancel = threading.Event()
+        self._history = []
+        self._claude = None           # (client, key)
+        self._claude_history = []
+        self._claude_system = None
+        self._last = 0.0
+        self._lock = threading.Lock()
+
+    # ---- control ------------------------------------------------------------------
+    def ask(self, text, settings):
+        """settings: brain, model, use_gpu, api_key, cat_name, status. False if still busy."""
+        if self.busy:
+            return False
+        self.busy = True
+        self.cancel.clear()
+        threading.Thread(target=self._run, args=(text, dict(settings)), daemon=True).start()
+        return True
+
+    def reset(self):
+        with self._lock:
+            self._history = []
+            self._claude_history = []
+
+    def stop_generating(self):
+        self.cancel.set()
+
+    def tick(self, idle_unload_minutes=20):
+        """Call now and then: unloads the model after a while without questions."""
+        if self.server is not None and not self.busy:
+            self.server.stop_if_idle(idle_unload_minutes * 60)
+
+    def shutdown(self):
+        if self.server is not None:
+            self.server.stop()
+
+    def warm_up(self, settings):
+        """Loads the local model in the background, so the first answer is quick."""
+        if settings.get("brain") != "local" or not models.ready(settings["model"], settings.get("variant")):
+            return
+        threading.Thread(target=lambda: self._safe(lambda: self._local_server(settings)), daemon=True).start()
+
+    @staticmethod
+    def _safe(fn):
+        try:
+            fn()
+        except Exception:
+            log.exception("background start failed")
+
+    # ---- the loop -----------------------------------------------------------------------
+    def _run(self, text, settings):
+        try:
+            if time.monotonic() - self._last > FORGET_AFTER:
+                self.reset()
+            self._last = time.monotonic()
+            if settings.get("brain") == "claude":
+                answer = self._ask_claude(text, settings)
+            else:
+                answer = self._ask_local(text, settings)
+            self.emit("done", answer or "Mrrp?")
+        except ServerError as e:
+            log.warning("local AI error: %s", e)
+            self.emit("error", str(e))
+        except Exception as e:
+            log.exception("assistant failed")
+            self.emit("error", self._explain(e))
+        finally:
+            self.busy = False
+
+    def _local_server(self, settings):
+        key, gpu = settings["model"], settings.get("use_gpu", True)
+        s = self.server
+        if s is None or s.model_key != key or s.use_gpu != gpu:
+            if s is not None:
+                s.stop()
+            self.server = s = LocalServer(key, gpu, settings.get("variant"))
+        s.ensure_started(status=lambda t: self.emit("status", t))
+        return s
+
+    def _ask_local(self, text, settings):
+        server = self._local_server(settings)
+        system = LOCAL_SYSTEM.format(name=settings.get("cat_name", "Martin"),
+                                     now=_dt.datetime.now().strftime("%A %d %B %Y, %H:%M"),
+                                     status=settings.get("status", "not running"))
+        with self._lock:
+            history = list(self._history)
+        new = [{"role": "user", "content": text}]
+        schemas = tools.openai_schemas()
+        answer = ""
+        for _ in range(MAX_STEPS):
+            messages = [{"role": "system", "content": system}] + history + new
+            content, calls = server.chat(messages, schemas, cancel=self.cancel, sampling=settings.get("sampling"),
+                                         on_text=lambda t: self.emit("delta", strip_think(t)))
+            content = strip_think(content)
+            if self.cancel.is_set():
+                answer = content
+                break
+            if not calls:
+                answer = content
+                new.append({"role": "assistant", "content": content})
+                break
+            new.append({"role": "assistant", "content": content,
+                        "tool_calls": [{"id": c["id"], "type": "function",
+                                        "function": {"name": c["name"], "arguments": c["arguments"]}}
+                                       for c in calls]})
+            for c in calls:
+                new.append({"role": "tool", "tool_call_id": c["id"], "content": self._call(c["name"], c["arguments"])})
+        else:
+            answer = "I got a bit tangled up there. Could you say that another way?"
+        with self._lock:
+            self._history = _trim(history + new)
+        return answer
+
+    def _call(self, name, arguments):
+        try:
+            args = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
+        except ValueError:
+            return "error: the arguments weren't valid JSON"
+        self.emit("tool", (name, args))
+        return self.executor(name, args)
+
+    # ---- Claude (optional) ------------------------------------------------------------------
+    CLAUDE_MODEL = "claude-opus-5-5"
+
+    def _ask_claude(self, text, settings):
+        import anthropic
+        key = settings["api_key"]
+        system = PERSONA.format(name=settings.get("cat_name", "Martin"))
+        with self._lock:
+            if self._claude is None or self._claude[1] != key:
+                self._claude = (anthropic.Anthropic(api_key=key, max_retries=2, timeout=90.0), key)
+                self._claude_history = []
+            if system != self._claude_system:
+                self._claude_history = []     # a fresh conversation keeps earlier requests byte-identical
+                self._claude_system = system
+            client = self._claude[0]
+            messages = list(self._claude_history)
+        if len(messages) > 40:
+            messages = []
+        now = _dt.datetime.now().strftime("%A %d %B %Y, %H:%M")
+        messages.append({"role": "user", "content": "[now: %s; timer: %s]\n%s" % (now, settings.get("status"), text)})
+        texts = []
+        for _ in range(MAX_STEPS):
+            self.emit("status", "Thinking…")
+            response = client.beta.messages.create(
+                model=self.CLAUDE_MODEL, max_tokens=16000, system=system, tools=tools.anthropic_schemas(),
+                messages=messages, output_config={"effort": "low"},
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+            if response.stop_reason == "refusal":
+                with self._lock:
+                    self._claude_history = []
+                return "Mrrp… I can't help with that one."
+            messages.append({"role": "assistant", "content": response.content})
+            texts += [b.text for b in response.content if b.type == "text" and b.text.strip()]
+            calls = [b for b in response.content if b.type == "tool_use"]
+            if response.stop_reason == "max_tokens":
+                messages = []
+                break
+            if response.stop_reason == "pause_turn":
+                continue
+            if response.stop_reason != "tool_use" or not calls:
+                break
+            results = [{"type": "tool_result", "tool_use_id": c.id, "content": self._call(c.name, dict(c.input or {}))}
+                       for c in calls]
+            messages.append({"role": "user", "content": results})
+        else:
+            messages = []
+        with self._lock:
+            self._claude_history = messages
+        return " ".join(texts).strip()
+
+    @staticmethod
+    def _explain(e):
+        try:
+            import anthropic
+            if isinstance(e, anthropic.AuthenticationError):
+                return "That Claude API key didn't work. Check it in Settings."
+            if isinstance(e, anthropic.RateLimitError):
+                return "Too many questions at once. Give me a minute."
+            if isinstance(e, anthropic.APIConnectionError):
+                return "I can't reach Claude right now (offline?)."
+            if isinstance(e, anthropic.APIStatusError):
+                return "Claude had a problem (%s). Try again soon." % e.status_code
+        except ImportError:
+            pass
+        return "Mrrp… something went wrong: %s" % e

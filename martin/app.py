@@ -1,18 +1,23 @@
 """Martin the Cat: a desktop cat that keeps you company and chases distractions away."""
 
+import datetime as _dt
 import json
 import logging
 import os
 import random
 import sys
+import threading
 import time
 
-from PySide6.QtCore import QObject, QPointF, QRect, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QCursor, QGuiApplication, QIcon
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
-from . import __version__, brain, claude, winapi
+from . import __version__, brain, winapi
+from .ai import models as ai_models
+from .ai import tools as ai_tools
+from .ai.agent import Assistant
 from .config import APP_NAME, Config, app_dir
 from .focus import BREAK, FOCUS, FocusTimer, fmt_clock, fmt_minutes
 from .sim import Area, CatSim, Platform, compute_platforms, floor_for
@@ -39,9 +44,53 @@ def sprite_dir():
 
 
 class _Bridge(QObject):
-    """Carries results from the Claude worker thread to the GUI thread."""
-    reply = Signal(str)
-    action = Signal(str, dict)
+    """Carries things from the AI worker thread to the GUI thread."""
+    event = Signal(str, object)
+    call = Signal(object)
+
+
+class _GuiCall:
+    def __init__(self, fn):
+        self.fn, self.result, self.error, self.done = fn, None, None, threading.Event()
+
+
+class AppToolContext(ai_tools.ToolContext):
+    """Connects the AI's tools to the app. Callable from any thread: the parts
+    that touch the app or Qt are run on the GUI thread."""
+
+    def __init__(self, app):
+        self.app = app
+
+    @property
+    def allow_commands(self):
+        return self.app.config["allow_commands"]
+
+    def confirm(self, question):
+        return self.app.on_gui(lambda: self.app.ask_user(question))
+
+    def timer(self, action, minutes):
+        return self.app.on_gui(lambda: self.app.ai_timer(action, minutes))
+
+    def reminder(self, minutes, message):
+        return self.app.on_gui(lambda: self.app.add_reminder(minutes, message))
+
+    def clipboard(self, action, text):
+        def run():
+            cb = QGuiApplication.clipboard()
+            if action == "write":
+                cb.setText(text)
+                return text
+            return cb.text()
+        return self.app.on_gui(run)
+
+    def screenshot(self, path):
+        return self.app.on_gui(lambda: QGuiApplication.primaryScreen().grabWindow(0).save(path))
+
+    def distractions(self, action, keyword):
+        return self.app.on_gui(lambda: self.app.ai_distractions(action, keyword))
+
+    def cat(self, action):
+        return self.app.on_gui(lambda: self.app.ai_cat(action))
 
 
 class MartinTheCatApp(QObject):
@@ -81,10 +130,16 @@ class MartinTheCatApp(QObject):
         self.clock.set_scale(self.config["size"] / 150.0)
 
         self.bridge = _Bridge()
-        self.bridge.reply.connect(self._claude_reply)
-        self.bridge.action.connect(self._claude_action)
-        self.claude = claude.ClaudeChat(on_reply=self.bridge.reply.emit, on_action=self._claude_action_from_worker)
-        self._action_results = {}
+        self.bridge.event.connect(self._ai_event, Qt.QueuedConnection)
+        self.bridge.call.connect(self._run_gui_call, Qt.QueuedConnection)
+        self.tool_ctx = AppToolContext(self)
+        self.assistant = Assistant(lambda name, args: ai_tools.execute(name, args, self.tool_ctx),
+                                   self.bridge.event.emit)
+        self.reminders = []
+        self._answer = ""
+        self._answer_dirty = False
+        self._setup_dialog = None
+        self._minute = 0
 
         self.cat.clicked.connect(self.toggle_chat)
         self.cat.double_clicked.connect(self.pet)
@@ -92,6 +147,7 @@ class MartinTheCatApp(QObject):
         self.cat.grabbed.connect(self._on_grab)
         self.chat.submitted.connect(self.on_message)
         self.chat.closed.connect(self._chat_closed)
+        self.chat.setup_requested.connect(self.open_ai_setup)
         self.clock.clicked.connect(self.toggle_pause)
         self.clock.menu_requested.connect(self.show_menu)
 
@@ -184,6 +240,9 @@ class MartinTheCatApp(QObject):
             self._watch_distractions()
             self._watch_fullscreen()
             self._watch_idle()
+            self._minute += 1
+            if self._minute % 60 == 0:
+                self.assistant.tick(idle_unload_minutes=20)
             for w in (self.cat, self.clock, self.bubble):
                 if w.isVisible():
                     winapi.make_topmost(int(w.winId()))
@@ -218,13 +277,36 @@ class MartinTheCatApp(QObject):
             y = min(y, int(self.sim.y) + 24)
         y = max(y, area.top() + int(self.sim.size * 1.3))
         self.chat.move(int(x), int(y))
+        self.chat.set_ai_state(self.ai_ready(), self._brain_label())
         self.chat.open_box()
+        if self.ai_ready():
+            self.assistant.warm_up(self.ai_settings())
         self._refresh_world()
         chat_plat = next((p for p in self.platforms if p.kind == "chat"), None)
         self.sim.mode = "chat"
         if chat_plat is not None:
             spot = min(max(sx, chat_plat.x1 + w * 0.55), chat_plat.x2 - self.sim.margin())
-            self.sim.go_to(spot, chat_plat, then=[("pose", "sit_front", 4.0)])
+            self.sim.go_to(spot, chat_plat, then=[("pose", "sit", 4.0)])
+
+    def _brain_label(self):
+        if self.config["brain"] == "claude":
+            return "Claude"
+        return ai_models.MODELS[self.config["model"]]["label"].split(" - ")[0] + " · on this PC"
+
+    def open_ai_setup(self):
+        from .setup_dialog import SetupDialog
+        if self._setup_dialog is not None and self._setup_dialog.isVisible():
+            self._setup_dialog.raise_()
+            self._setup_dialog.activateWindow()
+            return
+        self._setup_dialog = SetupDialog(self.config, self.icon)
+        self._setup_dialog.finished_ok.connect(self._ai_installed)
+        self._setup_dialog.show()
+
+    def _ai_installed(self):
+        self.assistant.reset()
+        self.chat.set_ai_state(self.ai_ready(), self._brain_label())
+        self.reply("My brain is ready! Ask me anything, or tell me to do something on your PC. 🐾", 8)
 
     def _chat_closed(self):
         self._refresh_world()
@@ -246,16 +328,154 @@ class MartinTheCatApp(QObject):
         day = self.config.day()
         return s + "; today: %d sessions, %s focused" % (day["sessions"], fmt_minutes(day["focus_minutes"]))
 
+    def ai_ready(self):
+        cfg = self.config
+        if cfg["brain"] == "claude":
+            return bool(winapi.unprotect(cfg["api_key"]))
+        return ai_models.ready(cfg["model"], cfg["llama_variant"])
+
+    def ai_settings(self):
+        cfg = self.config
+        return {"brain": cfg["brain"], "model": cfg["model"], "use_gpu": cfg["use_gpu"],
+                "variant": cfg["llama_variant"], "api_key": winapi.unprotect(cfg["api_key"]),
+                "cat_name": cfg["cat_name"], "status": self.status_text()}
+
     def on_message(self, text):
-        intent = brain.parse(text)
-        key = winapi.unprotect(self.config["api_key"])
-        if intent is None and key and claude.available():
-            if self.claude.ask(text, self.status_text(), key, self.config["cat_name"]):
-                self.bubble.say("", typing=True)
+        self.chat.add_user(text)
+        if self.ai_ready():
+            if self.assistant.ask(text, self.ai_settings()):
+                self._answer = ""
+                self.chat.start_answer()
+                self.bubble.dismiss()
             else:
-                self.say(brain.say("busy"))
+                self.chat.add_note(brain.say("busy"))
             return
-        self.say(self.perform(intent) if intent else brain.say("unknown"))
+        intent = brain.parse(text)
+        if intent is not None:
+            self.reply(self.perform(intent))
+            return
+        self.reply("I need my AI brain for that - it's a one-time download. Opening the setup…")
+        QTimer.singleShot(600, self.open_ai_setup)
+
+    def reply(self, text, seconds=None):
+        """Martin answers: in the chat box if it's open, else in a speech bubble."""
+        if self.chat.isVisible():
+            self.chat.add_answer(text)
+        else:
+            self.say(text, seconds)
+
+    # ---- the assistant's progress (GUI thread) ----------------------------------------
+    def _ai_event(self, kind, data):
+        if kind == "status":
+            self.chat.set_status(data)
+            if not self.chat.isVisible():
+                self.bubble.say("", typing=True)
+        elif kind == "delta":
+            self._answer = data
+            if not self._answer_dirty:
+                self._answer_dirty = True
+                QTimer.singleShot(50, self._flush_answer)
+        elif kind == "tool":
+            name, args = data
+            self.chat.add_tool(self._describe_tool(name, args))
+        elif kind == "done":
+            self._answer = data
+            self._flush_answer(final=True)
+        elif kind == "error":
+            self.chat.set_status("")
+            self.reply("Mrrp… " + str(data))
+
+    def _flush_answer(self, final=False):
+        self._answer_dirty = False
+        if self.chat.isVisible() or not final:
+            self.chat.set_answer(self._answer, final)
+        if final:
+            if not self.chat.isVisible():
+                text = self._answer if len(self._answer) < 240 else self._answer[:230].rsplit(" ", 1)[0] + "… (click me)"
+                self.say(text)
+
+    @staticmethod
+    def _describe_tool(name, args):
+        nice = {"open_app": "opening %(name)s", "open_website": "opening %(url)s",
+                "web_search": "searching the web for “%(query)s”", "get_weather": "checking the weather",
+                "calculate": "calculating %(expression)s", "open_path": "opening %(path)s",
+                "find_files": "looking for %(name)s", "read_file": "reading %(path)s",
+                "write_note": "writing a note", "clipboard": "using the clipboard",
+                "take_screenshot": "taking a screenshot", "system_info": "checking the PC",
+                "media": "pressing %(action)s", "window": "%(action)s window %(target)s",
+                "computer": "%(action)s", "run_powershell": "running a command", "timer": "timer: %(action)s",
+                "set_reminder": "setting a reminder", "distractions": "updating the chase list", "cat": "%(action)s"}
+        try:
+            return nice.get(name, name) % {k: str(v)[:60] for k, v in dict(args, **{
+                k: "" for k in ("name", "url", "query", "expression", "path", "action", "target")
+                if k not in args}).items()}
+        except (KeyError, TypeError, ValueError):
+            return name
+
+    # ---- running things on the GUI thread for the worker ------------------------------------
+    def on_gui(self, fn, timeout=600):
+        if QThread.currentThread() is self.thread():
+            return fn()
+        call = _GuiCall(fn)
+        self.bridge.call.emit(call)
+        if not call.done.wait(timeout):
+            raise TimeoutError("the app didn't answer")
+        if call.error is not None:
+            raise call.error
+        return call.result
+
+    def _run_gui_call(self, call):
+        try:
+            call.result = call.fn()
+        except Exception as e:
+            call.error = e
+        finally:
+            call.done.set()
+
+    def ask_user(self, question):
+        box = QMessageBox(QMessageBox.Question, "Martin the Cat", question, QMessageBox.Yes | QMessageBox.No)
+        box.setDefaultButton(QMessageBox.No)
+        box.setWindowIcon(self.icon)
+        box.setIconPixmap(self.icon.pixmap(64, 64))
+        box.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        return box.exec() == QMessageBox.Yes
+
+    # ---- what the AI's tools do inside the app ------------------------------------------------
+    def ai_timer(self, action, minutes):
+        intent = brain.Intent({"focus": "focus", "break": "break", "pause": "pause", "resume": "resume",
+                               "stop": "stop"}.get(action, "status"), minutes=minutes)
+        self.perform(intent)
+        if self.timer.running:
+            return "Timer: %s, %s left%s." % (self.timer.phase, fmt_clock(self.timer.remaining()),
+                                              " (paused)" if self.timer.paused else "")
+        return "No timer is running now."
+
+    def add_reminder(self, minutes, message):
+        t = QTimer(self, singleShot=True)
+        t.timeout.connect(lambda: self._remind(message, t))
+        t.start(int(minutes * 60_000))
+        self.reminders.append(t)
+        at = _dt.datetime.now() + _dt.timedelta(minutes=minutes)
+        return "Reminder set for %s." % at.strftime("%H:%M")
+
+    def _remind(self, message, t):
+        if t in self.reminders:
+            self.reminders.remove(t)
+        self._chime()
+        if self.hidden_by_user:
+            self.show_cat()
+        self.sim.wake()
+        self.say("⏰ " + message, 15)
+        self.tray.showMessage("Martin the Cat", message, self.icon, 15000)
+
+    def ai_distractions(self, action, keyword):
+        if action == "list" or not keyword:
+            return "Chased during focus: " + ", ".join(self.config["distractions"])
+        return self.perform(brain.Intent("block" if action == "add" else "unblock", target=keyword))
+
+    def ai_cat(self, action):
+        {"nap": self.nap, "wake": self.wake, "come_here": self.call_here}.get(action, lambda: None)()
+        return "Done."
 
     def perform(self, intent):
         """Runs a command and returns what the cat says about it."""
@@ -334,33 +554,6 @@ class MartinTheCatApp(QObject):
             line += ". %d-day streak! 🔥" % streak
         return line + "."
 
-    # Claude's tool calls arrive on its worker thread: hand them to the GUI thread.
-    def _claude_action_from_worker(self, name, args):
-        self.bridge.action.emit(name, args)
-        return {"start_focus": "Focus timer started.", "start_break": "Break timer started.",
-                "stop_timer": "Timer stopped.", "take_nap": "Napping.",
-                "block_site": "Added to the chase list.", "unblock_site": "Removed from the chase list."
-                }.get(name, "done")
-
-    def _claude_action(self, name, args):
-        mins = args.get("minutes")
-        try:
-            mins = float(mins) if mins is not None else None
-        except (TypeError, ValueError):
-            mins = None
-        mapping = {"start_focus": brain.Intent("focus", minutes=mins and min(240.0, max(1.0, mins))),
-                   "start_break": brain.Intent("break", minutes=mins and min(120.0, max(1.0, mins))),
-                   "stop_timer": brain.Intent("stop"), "take_nap": brain.Intent("sleep"),
-                   "block_site": brain.Intent("block", target=str(args.get("keyword", "")).strip()[:60]),
-                   "unblock_site": brain.Intent("unblock", target=str(args.get("keyword", "")).strip()[:60])}
-        intent = mapping.get(name)
-        if intent is None or (intent.action in ("block", "unblock") and not intent.target):
-            return
-        self.perform(intent)
-
-    def _claude_reply(self, text):
-        self.say(text)
-
     # ---- timer ------------------------------------------------------------------------------
     def start_focus(self, minutes):
         self._count_focus(final=False)
@@ -420,8 +613,8 @@ class MartinTheCatApp(QObject):
         self.clock.move(x, area.bottom() + 1 - ch)
         self.clock.show()
         self.clock.raise_()
-        # the cat rests just left of the clock, half behind it
-        self.sim.home = x - self.sim.size * 0.34
+        # Martin lies just left of the clock, front paws under it
+        self.sim.home = x - self.sim.size * 0.75
         self._make_menu()
 
     def _update_clock(self):
@@ -601,7 +794,7 @@ class MartinTheCatApp(QObject):
         floor = floor_for(self.platforms, pos.x())
         if floor is not None:
             self.sim.go_to(pos.x(), floor, then=[("face", 1 if pos.x() > self.sim.x else -1),
-                                                 ("pose", "sit_front", 6.0)])
+                                                 ("pose", "sit", 6.0)])
 
     def _on_grab(self):
         self.bubble.dismiss()
@@ -629,6 +822,8 @@ class MartinTheCatApp(QObject):
             return act
 
         add("Talk to %s…" % name, self.open_chat)
+        if not self.ai_ready():
+            add("Set up %s's AI brain…" % name, self.open_ai_setup)
         menu.addSeparator()
         if self.timer.running:
             add("Resume" if self.timer.paused else "Pause", self.toggle_pause)
@@ -675,7 +870,7 @@ class MartinTheCatApp(QObject):
 
     def open_settings(self):
         from .settings_dialog import SettingsDialog
-        dlg = SettingsDialog(self.config, self.avatar)
+        dlg = SettingsDialog(self.config, self.avatar, open_setup=self.open_ai_setup)
         if dlg.exec():
             dlg.apply()
             self.sim.set_size(self.config["size"])
@@ -684,11 +879,12 @@ class MartinTheCatApp(QObject):
             if self.timer.running:
                 self._place_clock()
             winapi.set_autostart(self.config["start_with_windows"])
-            self.claude.reset()
+            self.assistant.reset()
             self._make_menu()
 
     def quit(self):
         self._count_focus(final=False)
+        self.assistant.shutdown()
         self.tray.hide()
         self.qapp.quit()
 

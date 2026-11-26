@@ -6,12 +6,14 @@ sends clicks to their visible pixels, so the empty parts never get in the way.
 
 import math
 import os
+import re
 import time
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPixmap, QRadialGradient)
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QTextBrowser,
+                               QVBoxLayout, QWidget)
 
 UI_FONT = "Segoe UI"
 
@@ -75,9 +77,7 @@ class CatWindow(QWidget):
         """Screen point just above the cat's head (for the speech bubble)."""
         look = self.sim.look()
         w, h = self.sim.dims(look["pose"])
-        if self.sim.state == "peek":
-            hidden, _ = self.sim.peek_offset()
-            h *= (1 - hidden)
+        h *= (1 - look["hidden"])
         return QPointF(self.sim.x, self.sim.y - h * look["sy"] - look["lift"] + 4)
 
     def _pixmap(self, pose):
@@ -106,7 +106,7 @@ class CatWindow(QWidget):
         gx, gy = m["ground_x"] * sim.scale, m["ground_y"] * sim.scale
 
         if sim.state in ("idle", "walk", "sleep", "swat"):
-            sw = w * (0.55 if pose != "curl" else 0.8)
+            sw = w * (0.55 if pose != "lie" else 0.75)
             grad = QRadialGradient(QPointF(ax, ay), sw / 2)
             grad.setColorAt(0.0, QColor(0, 0, 0, 70))
             grad.setColorAt(1.0, QColor(0, 0, 0, 0))
@@ -120,9 +120,8 @@ class CatWindow(QWidget):
             p.restore()
 
         p.save()
-        hidden, blend = (0.0, 0.0)
-        if sim.state == "peek":
-            hidden, blend = sim.peek_offset()
+        hidden = look["hidden"]
+        if hidden > 0:
             p.setClipRect(QRectF(0, 0, self.width(), ay))   # peeks over the taskbar edge
         p.translate(ax, ay - look["lift"])
         p.rotate(look["rot"])
@@ -130,10 +129,6 @@ class CatWindow(QWidget):
         target = QRectF(-gx, -gy + hidden * h, w, h)
         pm = self._pixmap(pose)
         p.drawPixmap(target, pm, QRectF(pm.rect()))
-        if blend > 0 and "peek_sleep" in sim.meta:
-            p.setOpacity(blend)
-            pm = self._pixmap("peek_sleep")
-            p.drawPixmap(target, pm, QRectF(pm.rect()))
         p.restore()
 
         self._draw_effects(p, ax, ay - h * look["sy"] * (1 - hidden), w)
@@ -331,18 +326,25 @@ class SpeechBubble(QWidget):
 
 
 class ChatBox(QWidget):
-    """The "Ask anything…" box. The cat sits on top of it while it's open."""
+    """The "Ask anything…" box: a short conversation with Martin above the input.
+    It grows upwards as the conversation gets longer; Martin sits on top of it."""
 
     submitted = Signal(str)
     closed = Signal()
+    setup_requested = Signal()
+
+    WIDTH = 460
+    MAX_LOG = 320
 
     def __init__(self):
         super().__init__()
         _setup_overlay(self, focusable=True)
-        self.setWindowTitle("Ask anything")
-        self.resize(400, 96)
+        self.setWindowTitle("Ask Martin")
         self.history = []
         self._hist_i = 0
+        self.entries = []            # [(kind, text)]: user / martin / tool / note
+        self._answer_open = False
+        self.status = ""
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 12, 14, 14)
         lay.setSpacing(6)
@@ -350,19 +352,42 @@ class ChatBox(QWidget):
         self.exit_btn = QPushButton("Exit")
         self.exit_btn.setCursor(Qt.PointingHandCursor)
         self.exit_btn.setFocusPolicy(Qt.NoFocus)
-        self.exit_btn.setStyleSheet(
-            "QPushButton{color:#cfcfd6;background:transparent;border:1px solid rgba(255,255,255,0.28);"
-            "border-radius:9px;padding:1px 10px;font:12px '%s';}"
-            "QPushButton:hover{background:rgba(255,255,255,0.10);color:white;}" % UI_FONT)
+        pill = ("QPushButton{color:#cfcfd6;background:transparent;border:1px solid rgba(255,255,255,0.28);"
+                "border-radius:9px;padding:1px 10px;font:12px '%s';}"
+                "QPushButton:hover{background:rgba(255,255,255,0.10);color:white;}" % UI_FONT)
+        self.exit_btn.setStyleSheet(pill)
         self.exit_btn.clicked.connect(self.close_box)
         top.addWidget(self.exit_btn)
+        self.setup_btn = QPushButton("Set up AI")
+        self.setup_btn.setCursor(Qt.PointingHandCursor)
+        self.setup_btn.setFocusPolicy(Qt.NoFocus)
+        self.setup_btn.setStyleSheet(pill.replace("#cfcfd6", "#f2c38b").replace("0.28", "0.45"))
+        self.setup_btn.clicked.connect(self.setup_requested.emit)
+        top.addWidget(self.setup_btn)
         top.addStretch(1)
+        self.brain_label = QLabel("")
+        self.brain_label.setStyleSheet("color:#8e8e96;font:11px '%s';" % UI_FONT)
+        top.addWidget(self.brain_label)
         lay.addLayout(top)
+        self.log = QTextBrowser()
+        self.log.setOpenExternalLinks(True)
+        self.log.setFrameShape(QFrame.NoFrame)
+        self.log.setFocusPolicy(Qt.NoFocus)
+        self.log.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.log.setStyleSheet(
+            "QTextBrowser{background:transparent;color:#f4f4f6;font:14px '%s';}"
+            "QScrollBar:vertical{background:transparent;width:6px;}"
+            "QScrollBar::handle:vertical{background:rgba(255,255,255,0.25);border-radius:3px;min-height:20px;}"
+            "QScrollBar::add-line,QScrollBar::sub-line{height:0;}" % UI_FONT)
+        self.log.document().setDocumentMargin(2)
+        self.log.hide()
+        lay.addWidget(self.log)
         row = QHBoxLayout()
         row.setSpacing(8)
         self.edit = QLineEdit()
         self.edit.setPlaceholderText("Ask anything…")
-        self.edit.setMaxLength(500)
+        self.edit.setMaxLength(2000)
         self.edit.setStyleSheet(
             "QLineEdit{color:#f4f4f6;background:transparent;border:none;font:16px '%s';"
             "selection-background-color:#6b6b78;}" % UI_FONT)
@@ -382,6 +407,13 @@ class ChatBox(QWidget):
         self.send_btn.clicked.connect(self._send)
         row.addWidget(self.send_btn)
         lay.addLayout(row)
+        self.base_height = 96
+        self.resize(self.WIDTH, self.base_height)
+
+    # ---- state ------------------------------------------------------------------------
+    def set_ai_state(self, ready, label):
+        self.setup_btn.setVisible(not ready)
+        self.brain_label.setText(label if ready else "")
 
     def open_box(self):
         self.show()
@@ -394,6 +426,88 @@ class ChatBox(QWidget):
             self.hide()
             self.closed.emit()
 
+    # ---- the conversation -------------------------------------------------------------
+    def add_user(self, text):
+        self._answer_open = False
+        self.entries.append(("user", text))
+        self._render()
+
+    def add_note(self, text):
+        self.entries.append(("note", text))
+        self._render()
+
+    def add_tool(self, text):
+        self.status = ""
+        if self._answer_open and self.entries and self.entries[-1][0] == "martin" and not self.entries[-1][1]:
+            self.entries.pop()
+        self.entries.append(("tool", text))
+        self._answer_open = False
+        self._render()
+
+    def start_answer(self):
+        self.status = "…"
+        self._answer_open = False
+        self._render()
+
+    def set_status(self, text):
+        self.status = text
+        self._render()
+
+    def set_answer(self, text, final=False):
+        """Shows Martin's answer so far (it streams in)."""
+        if not self._answer_open:
+            self.entries.append(("martin", ""))
+            self._answer_open = True
+        self.entries[-1] = ("martin", text)
+        if final:
+            self._answer_open = False
+            self.status = ""
+            if not text.strip():
+                self.entries.pop()
+        elif text:
+            self.status = ""
+        self._render()
+
+    def add_answer(self, text):
+        self._answer_open = False
+        self.status = ""
+        self.entries.append(("martin", text))
+        self._render()
+
+    def _render(self):
+        self.entries = self.entries[-40:]
+        parts = []
+        for kind, text in self.entries:
+            body = _linkify(text)
+            if kind == "user":
+                parts.append("<p style='margin:6px 0 2px 0;color:#9aa0a8;'>%s</p>" % body)
+            elif kind == "tool":
+                parts.append("<p style='margin:1px 0;color:#d9b27c;font-size:12px;'>🐾 %s…</p>" % body)
+            elif kind == "note":
+                parts.append("<p style='margin:2px 0;color:#8e8e96;font-size:12px;font-style:italic;'>%s</p>" % body)
+            elif text:
+                parts.append("<p style='margin:2px 0 4px 0;color:#f4f4f6;'>%s</p>" % body)
+        if self.status:
+            parts.append("<p style='margin:2px 0;color:#8e8e96;font-size:12px;'>%s</p>" % html_escape(self.status))
+        self.log.setHtml("".join(parts))
+        self.log.setVisible(bool(parts))
+        self._fit()
+        sb = self.log.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def _fit(self):
+        """Grows the box upwards to fit the conversation (up to MAX_LOG)."""
+        if not self.log.isVisible():
+            want = self.base_height
+        else:
+            self.log.document().setTextWidth(self.log.viewport().width() or (self.WIDTH - 40))
+            want = self.base_height + 6 + min(self.MAX_LOG, int(self.log.document().size().height()) + 4)
+        if want != self.height():
+            bottom = self.y() + self.height()
+            self.setFixedHeight(want)
+            self.move(self.x(), bottom - want)
+
+    # ---- typing ---------------------------------------------------------------------
     def _send(self):
         text = self.edit.text().strip()
         if not text:
@@ -431,6 +545,19 @@ class ChatBox(QWidget):
         p.setBrush(shine)
         p.drawRoundedRect(r.adjusted(1, 1, -1, -r.height() + 30), 21, 21)
         p.end()
+
+
+def html_escape(text):
+    return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _linkify(text):
+    """Escapes text for the chat log, turning web addresses and **bold** into HTML."""
+    out = html_escape(text)
+    out = re.sub(r"(https?://[^\s<>()]+[^\s<>().,;:!?'\"])",
+                 r"<a style='color:#8ab4f8;' href='\1'>\1</a>", out)
+    out = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
+    return out.replace("\n", "<br>")
 
 
 class TimerClock(QWidget):

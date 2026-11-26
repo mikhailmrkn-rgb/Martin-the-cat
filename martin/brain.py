@@ -117,7 +117,8 @@ LINES = {
     "busy": ["Hold on, I'm still thinking…"],
     "focus_done": ["Done! {m} minutes of real focus. 🎉 Break time.", "You did it! Stretch break now. 🎉"],
     "break_done": ["Break's over. Ready for another round? Say “focus”.", "Back to work? I'll keep watch."],
-    "welcome": ["Hi! I'm {name}. Click me to talk. Say “help me focus” and I'll keep YouTube away. 🐾"],
+    "welcome": ["Hi! I'm {name}. Click me to talk - I can open apps, find files, search the web, set reminders "
+                "and keep you focused. 🐾"],
     "chase": ["Hey! {site}? 😾", "Nope. Not {site}.", "{site}?! During focus?"],
     "chased": ["Back to work!", "There. Focus. 🐾", "That's better."],
     "remind": ["You're focusing, remember? 😾", "{site} can wait. Focus!"],

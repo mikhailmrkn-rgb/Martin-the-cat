@@ -14,10 +14,10 @@ def png_size(path):
 
 def test_sprites_match_metadata():
     meta = json.load(open(os.path.join(ASSETS, "cat.json")))
-    for pose in ("sit", "sit_front", "walk", "approach", "curl", "peek", "peek_sleep"):
+    for pose in ("sit", "doze", "lie", "walk", "stand"):
         m = meta[pose]
         assert png_size(os.path.join(ASSETS, m["file"])) == (m["w"], m["h"])
         assert 0 < m["ground_x"] < m["w"] and m["h"] * 0.8 < m["ground_y"] <= m["h"]
         assert m["faces"] in ("left", "right", "front")
-    assert meta["peek"]["w"] == meta["peek_sleep"]["w"]   # cross-faded: must line up
+    assert (meta["sit"]["w"], meta["sit"]["h"]) == (meta["doze"]["w"], meta["doze"]["h"])   # swapped in place
     assert png_size(os.path.join(ASSETS, "avatar.png")) == (256, 256)

@@ -375,3 +375,117 @@ def write_chime(path):
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes(struct.pack("<%dh" % len(samples), *samples))
+
+
+# ---- things the AI assistant can do -------------------------------------------
+_KNOWN_FOLDERS = {   # FOLDERID GUIDs: these follow OneDrive/redirected folders
+    "desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+    "downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+    "pictures": "{33E28130-4E1E-4676-835A-98395C3BC3BB}",
+    "music": "{4BD8D571-6D19-48D3-BE97-422220080E43}",
+    "videos": "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}",
+}
+
+
+def known_folder(name):
+    """Path of Desktop/Documents/Downloads/Pictures/Music/Videos (or None)."""
+    name = name.lower()
+    if name in ("home", "user", "profile"):
+        return os.path.expanduser("~")
+    guid = _KNOWN_FOLDERS.get(name)
+    if guid is None:
+        return None
+    if IS_WINDOWS:
+        import uuid
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD), ("Data4", ctypes.c_ubyte * 8)]
+        u = uuid.UUID(guid)
+        g = GUID(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8).from_buffer_copy(u.bytes[8:]))
+        out = ctypes.c_wchar_p()
+        shell32 = ctypes.WinDLL("shell32")
+        ole32 = ctypes.WinDLL("ole32")
+        if shell32.SHGetKnownFolderPath(ctypes.byref(g), 0, None, ctypes.byref(out)) == 0:
+            path = out.value
+            ole32.CoTaskMemFree(out)
+            return path
+    path = os.path.join(os.path.expanduser("~"), name.capitalize())
+    return path if os.path.isdir(path) else None
+
+
+def press_keys(*vks):
+    """Presses (then releases) virtual keys, e.g. media and volume keys."""
+    if not IS_WINDOWS:
+        return False
+    for vk in vks:
+        user32.keybd_event(vk, 0, 0, 0)
+    for vk in reversed(vks):
+        user32.keybd_event(vk, 0, 2, 0)   # KEYEVENTF_KEYUP
+    return True
+
+
+def window_command(hwnd, action):
+    if not IS_WINDOWS:
+        return False
+    h = wt.HWND(hwnd)
+    if action == "minimize":
+        user32.ShowWindow(h, 6)
+    elif action == "maximize":
+        user32.ShowWindow(h, 3)
+    elif action == "restore":
+        user32.ShowWindow(h, 9)
+    elif action == "close":
+        user32.PostMessageW(h, 0x0010, 0, 0)   # WM_CLOSE: the app can still ask to save
+    elif action == "focus":
+        if user32.IsIconic(h):
+            user32.ShowWindow(h, 9)
+        press_keys(0x12)                        # an Alt tap lets us take the foreground
+        user32.SetForegroundWindow(h)
+    else:
+        return False
+    return True
+
+
+def lock_workstation():
+    return bool(IS_WINDOWS and user32.LockWorkStation())
+
+
+def power_status():
+    """(battery percent or None, plugged in?)"""
+    if not IS_WINDOWS:
+        return None, True
+
+    class SPS(ctypes.Structure):
+        _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
+                    ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
+                    ("BatteryLifeTime", wt.DWORD), ("BatteryFullLifeTime", wt.DWORD)]
+    s = SPS()
+    if not kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+        return None, True
+    pct = None if s.BatteryFlag & 128 or s.BatteryLifePercent == 255 else s.BatteryLifePercent
+    return pct, s.ACLineStatus == 1
+
+
+def memory_status():
+    """(used GB, total GB)"""
+    if not IS_WINDOWS:
+        return None, None
+
+    class MEMSTAT(ctypes.Structure):
+        _fields_ = [("dwLength", wt.DWORD), ("dwMemoryLoad", wt.DWORD), ("ullTotalPhys", ctypes.c_uint64),
+                    ("ullAvailPhys", ctypes.c_uint64), ("ullTotalPageFile", ctypes.c_uint64),
+                    ("ullAvailPageFile", ctypes.c_uint64), ("ullTotalVirtual", ctypes.c_uint64),
+                    ("ullAvailVirtual", ctypes.c_uint64), ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+    m = MEMSTAT()
+    m.dwLength = ctypes.sizeof(MEMSTAT)
+    if not kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+        return None, None
+    return (m.ullTotalPhys - m.ullAvailPhys) / 2**30, m.ullTotalPhys / 2**30
+
+
+def uptime_hours():
+    if not IS_WINDOWS:
+        return None
+    kernel32.GetTickCount64.restype = ctypes.c_uint64
+    return kernel32.GetTickCount64() / 3_600_000

@@ -2,15 +2,16 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
-                               QPlainTextEdit, QSlider, QSpinBox, QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
+                               QLineEdit, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QVBoxLayout)
 
 from . import winapi
+from .ai import models
 from .config import DEFAULT_DISTRACTIONS
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, config, icon_path=None, parent=None):
+    def __init__(self, config, icon_path=None, parent=None, open_setup=None):
         super().__init__(parent)
         self.config = config
         self.setWindowTitle("Martin the Cat - Settings")
@@ -67,14 +68,35 @@ class SettingsDialog(QDialog):
         self.autostart.setEnabled(winapi.IS_WINDOWS)
         form.addRow("", self.autostart)
 
+        self.brain = QComboBox()
+        self.brain.addItem("Built-in AI (runs on this PC, private)", "local")
+        self.brain.addItem("Claude (uses your Anthropic API key)", "claude")
+        self.brain.setCurrentIndex(0 if config["brain"] == "local" else 1)
+        form.addRow("Martin's brain", self.brain)
+        m = models.MODELS[config["model"]]
+        state = "ready" if models.ready(config["model"], config["llama_variant"]) else "not downloaded yet"
+        row = QHBoxLayout()
+        row.addWidget(QLabel("%s (%s)" % (m["label"].split(" - ")[0], state)))
+        setup_btn = QPushButton("Set up / change…")
+        setup_btn.setEnabled(open_setup is not None)
+        setup_btn.clicked.connect(lambda: (self.reject(), open_setup()))
+        row.addWidget(setup_btn)
+        row.addStretch(1)
+        form.addRow("Built-in model", row)
+        self.gpu = QCheckBox("Use the graphics card when it can")
+        self.gpu.setChecked(config["use_gpu"])
+        form.addRow("", self.gpu)
+        self.commands = QCheckBox("Let Martin run PowerShell commands (asks you every time)")
+        self.commands.setChecked(config["allow_commands"])
+        form.addRow("", self.commands)
         self.key = QLineEdit(winapi.unprotect(config["api_key"]))
         self.key.setEchoMode(QLineEdit.Password)
-        self.key.setPlaceholderText("optional - sk-ant-…")
+        self.key.setPlaceholderText("only for the Claude brain - sk-ant-…")
         form.addRow("Claude API key", self.key)
-        hint = QLabel("With a key, the cat can answer anything you type, using your Anthropic account "
-                      "(get one at <a href='https://console.anthropic.com/'>console.anthropic.com</a>). "
-                      "Without one it still understands commands like “focus 25”, “break” and “stop”. "
-                      "The key is stored encrypted for your Windows account.")
+        hint = QLabel("The built-in AI is free and nothing leaves your PC. Claude is smarter but uses your "
+                      "Anthropic account (get a key at <a href='https://console.anthropic.com/'>"
+                      "console.anthropic.com</a>); the key is stored encrypted for your Windows account. "
+                      "Shutting down, restarting and commands always ask you first.")
         hint.setWordWrap(True)
         hint.setOpenExternalLinks(True)
         hint.setStyleSheet("color:#666;font-size:11px;")
@@ -96,4 +118,7 @@ class SettingsDialog(QDialog):
         c["sound"] = self.sound.isChecked()
         c["start_with_windows"] = self.autostart.isChecked()
         c["api_key"] = winapi.protect(self.key.text().strip())
+        c["brain"] = self.brain.currentData()
+        c["use_gpu"] = self.gpu.isChecked()
+        c["allow_commands"] = self.commands.isChecked()
         c.save()
