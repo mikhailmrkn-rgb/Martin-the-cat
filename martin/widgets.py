@@ -1,0 +1,529 @@
+"""The windows on screen: the cat, its speech bubble, the chat box and the focus clock.
+
+All of them are frameless, see-through, always-on-top windows. Windows only
+sends clicks to their visible pixels, so the empty parts never get in the way.
+"""
+
+import math
+import os
+import time
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen,
+                           QPixmap, QRadialGradient)
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget
+
+UI_FONT = "Segoe UI"
+
+
+def overlay_flags(focusable=False, click_through=False):
+    f = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.NoDropShadowWindowHint)
+    if not focusable:
+        f |= Qt.WindowDoesNotAcceptFocus
+    if click_through:
+        f |= Qt.WindowTransparentForInput
+    return f
+
+
+def _setup_overlay(w, focusable=False, click_through=False):
+    w.setWindowFlags(overlay_flags(focusable, click_through))
+    w.setAttribute(Qt.WA_TranslucentBackground)
+    w.setAttribute(Qt.WA_NoSystemBackground)
+    if not focusable:
+        w.setAttribute(Qt.WA_ShowWithoutActivating)
+
+
+class CatWindow(QWidget):
+    clicked = Signal()
+    double_clicked = Signal()
+    menu_requested = Signal(QPoint)
+    grabbed = Signal()
+
+    def __init__(self, sim, sprite_dir):
+        super().__init__()
+        _setup_overlay(self)
+        self.setWindowTitle("Martin the Cat")
+        self.sim = sim
+        self.sprites = {}
+        for pose in sim.meta:
+            self.sprites[pose] = QPixmap(os.path.join(sprite_dir, sim.meta[pose]["file"]))
+        self._cache = {}
+        self._press = None
+        self._drag = False
+        self._grab_off = QPointF()
+        self._last_drag_t = 0.0
+        self._click_timer = QTimer(self, singleShot=True, timeout=self.clicked.emit)
+        self.setCursor(Qt.OpenHandCursor)
+        self.resize_for_size()
+
+    # ---- geometry -------------------------------------------------------------------
+    def resize_for_size(self):
+        s = self.sim.size
+        self.resize(int(s * 2.6), int(s * 2.4))
+        self.anchor = QPointF(self.width() / 2, self.height() - max(10.0, s * 0.08))
+        self._cache.clear()
+
+    def sync(self):
+        """Moves the window so its anchor sits on the cat's position, and repaints."""
+        x = round(self.sim.x - self.anchor.x())
+        y = round(self.sim.y - self.anchor.y())
+        if x != self.x() or y != self.y():
+            self.move(x, y)
+        self.update()
+
+    def head_point(self):
+        """Screen point just above the cat's head (for the speech bubble)."""
+        look = self.sim.look()
+        w, h = self.sim.dims(look["pose"])
+        if self.sim.state == "peek":
+            hidden, _ = self.sim.peek_offset()
+            h *= (1 - hidden)
+        return QPointF(self.sim.x, self.sim.y - h * look["sy"] - look["lift"] + 4)
+
+    def _pixmap(self, pose):
+        dpr = self.devicePixelRatioF() or 1.0
+        key = (pose, round(self.sim.scale, 4), dpr)
+        pm = self._cache.get(key)
+        if pm is None:
+            w, h = self.sim.dims(pose)
+            src = self.sprites[pose]
+            pm = src.scaled(QSize(max(1, round(w * dpr)), max(1, round(h * dpr))),
+                            Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            pm.setDevicePixelRatio(dpr)
+            self._cache[key] = pm
+        return pm
+
+    # ---- drawing -----------------------------------------------------------------------
+    def paintEvent(self, _):
+        sim = self.sim
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        ax, ay = self.anchor.x(), self.anchor.y()
+        look = sim.look()
+        pose = look["pose"]
+        w, h = sim.dims(pose)
+        m = sim.meta[pose]
+        gx, gy = m["ground_x"] * sim.scale, m["ground_y"] * sim.scale
+
+        if sim.state in ("idle", "walk", "sleep", "swat"):
+            sw = w * (0.55 if pose != "curl" else 0.8)
+            grad = QRadialGradient(QPointF(ax, ay), sw / 2)
+            grad.setColorAt(0.0, QColor(0, 0, 0, 70))
+            grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.save()
+            p.translate(ax, ay)
+            p.scale(1.0, 0.13)
+            p.translate(-ax, -ay)
+            p.setPen(Qt.NoPen)
+            p.setBrush(grad)
+            p.drawEllipse(QPointF(ax, ay), sw / 2, sw / 2)
+            p.restore()
+
+        p.save()
+        hidden, blend = (0.0, 0.0)
+        if sim.state == "peek":
+            hidden, blend = sim.peek_offset()
+            p.setClipRect(QRectF(0, 0, self.width(), ay))   # peeks over the taskbar edge
+        p.translate(ax, ay - look["lift"])
+        p.rotate(look["rot"])
+        p.scale(-look["sx"] if look["flip"] else look["sx"], look["sy"])
+        target = QRectF(-gx, -gy + hidden * h, w, h)
+        pm = self._pixmap(pose)
+        p.drawPixmap(target, pm, QRectF(pm.rect()))
+        if blend > 0 and "peek_sleep" in sim.meta:
+            p.setOpacity(blend)
+            pm = self._pixmap("peek_sleep")
+            p.drawPixmap(target, pm, QRectF(pm.rect()))
+        p.restore()
+
+        self._draw_effects(p, ax, ay - h * look["sy"] * (1 - hidden), w)
+        p.end()
+
+    def _draw_effects(self, p, ax, top, w):
+        sim = self.sim
+        now = sim.clock
+        if sim.state == "sleep" or (sim.state == "peek" and sim.peek and sim.peek["phase"] == "doze"):
+            font = QFont(UI_FONT)
+            font.setBold(True)
+            for i in range(3):
+                u = ((now * 0.45) + i / 3.0) % 1.0
+                font.setPixelSize(int(sim.size * (0.07 + 0.06 * u)))
+                p.setFont(font)
+                p.setPen(QColor(70, 90, 140, int(230 * math.sin(math.pi * u))))
+                p.drawText(QPointF(ax + sim.size * (0.15 + 0.35 * u), top + sim.size * (0.15 - 0.45 * u)), "z")
+        for kind, start in sim.effects:
+            u = (now - start) / 2.2
+            if kind == "hearts":
+                for i in range(4):
+                    v = u * 1.2 - i * 0.12
+                    if not 0 <= v <= 1:
+                        continue
+                    x = ax + math.sin(v * 6 + i * 2) * sim.size * 0.18 + (i - 1.5) * sim.size * 0.1
+                    y = top - v * sim.size * 0.55
+                    self._heart(p, QPointF(x, y), sim.size * 0.06 * (0.8 + 0.4 * v), int(255 * (1 - v)))
+            elif kind == "swipe" and u < 0.25:
+                k = u / 0.25
+                side = sim.facing
+                cx = ax + side * w * 0.45
+                cy = top + sim.size * 0.35
+                pen = QPen(QColor(255, 255, 255, int(240 * (1 - k))), max(2.0, sim.size * 0.018))
+                pen.setCapStyle(Qt.RoundCap)
+                p.setPen(pen)
+                for i in range(3):
+                    r = sim.size * (0.18 + 0.06 * i)
+                    rect = QRectF(cx - r, cy - r + i * sim.size * 0.05, 2 * r, 2 * r)
+                    start = 60 if side > 0 else 120
+                    p.drawArc(rect, int(start * 16), int(-side * 70 * 16 * (0.4 + 0.6 * k)))
+
+    @staticmethod
+    def _heart(p, c, r, alpha):
+        path = QPainterPath()
+        path.moveTo(c.x(), c.y() + r * 0.9)
+        path.cubicTo(c.x() - r * 1.6, c.y() - r * 0.2, c.x() - r * 0.6, c.y() - r * 1.4, c.x(), c.y() - r * 0.5)
+        path.cubicTo(c.x() + r * 0.6, c.y() - r * 1.4, c.x() + r * 1.6, c.y() - r * 0.2, c.x(), c.y() + r * 0.9)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(236, 90, 120, alpha))
+        p.drawPath(path)
+
+    # ---- mouse ---------------------------------------------------------------------------
+    def mousePressEvent(self, e):
+        if e.button() == Qt.RightButton:
+            self.menu_requested.emit(e.globalPosition().toPoint())
+            return
+        if e.button() == Qt.LeftButton:
+            self._press = e.globalPosition()
+            self._drag = False
+
+    def mouseMoveEvent(self, e):
+        if self._press is None:
+            return
+        g = e.globalPosition()
+        if not self._drag and (g - self._press).manhattanLength() > 6:
+            self._drag = True
+            self._click_timer.stop()
+            self._grab_off = QPointF(self.sim.x, self.sim.y) - self._press
+            self._grab_off.setY(min(self._grab_off.y(), self.sim.size * 0.9))
+            self.sim.grab(self.sim.x, self.sim.y)
+            self._last_drag_t = time.monotonic()
+            self.setCursor(Qt.ClosedHandCursor)
+            self.grabbed.emit()
+        if self._drag:
+            now = time.monotonic()
+            pos = g + self._grab_off
+            self.sim.drag_to(pos.x(), pos.y(), now - self._last_drag_t)
+            self._last_drag_t = now
+            self.sync()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() != Qt.LeftButton or self._press is None:
+            return
+        if self._drag:
+            self.sim.drop()
+            self.setCursor(Qt.OpenHandCursor)
+        else:
+            self._click_timer.start(QApplication.doubleClickInterval())
+        self._press = None
+        self._drag = False
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._click_timer.stop()
+            self._press = None
+            self.double_clicked.emit()
+
+
+class SpeechBubble(QWidget):
+    """A white speech bubble that follows the cat. Clicks go straight through it."""
+
+    MAX_W = 260
+
+    def __init__(self):
+        super().__init__()
+        _setup_overlay(self, click_through=True)
+        self.text = ""
+        self.typing = False
+        self.opacity = 0.0
+        self._fade_to = 0.0
+        self._hide_at = 0.0
+        self.font_ = QFont(UI_FONT)
+        self.font_.setPixelSize(14)
+        self.tail_x = 0.0
+        self._timer = QTimer(self, interval=33, timeout=self._tick)
+
+    def say(self, text, seconds=None, typing=False):
+        self.text = text
+        self.typing = typing
+        if seconds is None:
+            seconds = 2.8 + 0.055 * len(text)
+        self._hide_at = time.monotonic() + seconds if not typing else time.monotonic() + 90
+        self._fade_to = 1.0
+        self._layout()
+        if not self.isVisible():
+            self.show()
+        self._timer.start()
+        self.update()
+
+    def dismiss(self):
+        self._hide_at = 0.0
+
+    @property
+    def active(self):
+        return self._fade_to > 0 or self.opacity > 0
+
+    def _layout(self):
+        fm = QFontMetrics(self.font_)
+        text = self.text if not self.typing else "• • •"
+        r = fm.boundingRect(0, 0, self.MAX_W - 28, 2000, Qt.TextWordWrap, text)
+        self._text_rect = QRectF(14, 10, r.width() + 2, r.height())
+        self.resize(int(r.width() + 30), int(r.height() + 22 + 12))
+
+    def place(self, tip, area):
+        """Puts the tail tip at `tip` (above the cat's head), keeping the bubble on screen."""
+        x = tip.x() - self.width() / 2
+        x = min(max(x, area.left() + 4), area.right() - self.width() - 4)
+        y = tip.y() - self.height()
+        if y < area.top() + 4:
+            y = area.top() + 4
+        self.tail_x = min(max(tip.x() - x, 18), self.width() - 18)
+        self.move(int(x), int(y))
+
+    def _tick(self):
+        if time.monotonic() > self._hide_at:
+            self._fade_to = 0.0
+        step = 0.12
+        if abs(self.opacity - self._fade_to) <= step:
+            self.opacity = self._fade_to
+        else:
+            self.opacity += step if self._fade_to > self.opacity else -step
+        if self.opacity <= 0 and self._fade_to <= 0:
+            self._timer.stop()
+            self.hide()
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setOpacity(self.opacity)
+        body = QRectF(2, 2, self.width() - 4, self.height() - 16)
+        path = QPainterPath()
+        path.addRoundedRect(body, 14, 14)
+        tail = QPainterPath()
+        tx = self.tail_x
+        tail.moveTo(tx - 9, body.bottom() - 1)
+        tail.lineTo(tx, self.height() - 3)
+        tail.lineTo(tx + 9, body.bottom() - 1)
+        tail.closeSubpath()
+        path = path.united(tail)
+        for i, a in ((3, 18), (2, 26), (1, 34)):    # soft shadow
+            p.setPen(QPen(QColor(0, 0, 0, a), i * 2))
+            p.drawPath(path.translated(0, 1))
+        p.setPen(QPen(QColor(0, 0, 0, 30), 1))
+        p.setBrush(QColor(255, 255, 255, 250))
+        p.drawPath(path)
+        p.setFont(self.font_)
+        p.setPen(QColor(31, 35, 40))
+        if self.typing:
+            n = int(time.monotonic() * 3) % 4
+            p.drawText(self._text_rect, Qt.AlignCenter, "•" * max(1, n) + " " * (3 - max(1, n)))
+        else:
+            p.drawText(self._text_rect, Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignVCenter, self.text)
+        p.end()
+
+
+class ChatBox(QWidget):
+    """The "Ask anything…" box. The cat sits on top of it while it's open."""
+
+    submitted = Signal(str)
+    closed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        _setup_overlay(self, focusable=True)
+        self.setWindowTitle("Ask anything")
+        self.resize(400, 96)
+        self.history = []
+        self._hist_i = 0
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 12, 14, 14)
+        lay.setSpacing(6)
+        top = QHBoxLayout()
+        self.exit_btn = QPushButton("Exit")
+        self.exit_btn.setCursor(Qt.PointingHandCursor)
+        self.exit_btn.setFocusPolicy(Qt.NoFocus)
+        self.exit_btn.setStyleSheet(
+            "QPushButton{color:#cfcfd6;background:transparent;border:1px solid rgba(255,255,255,0.28);"
+            "border-radius:9px;padding:1px 10px;font:12px '%s';}"
+            "QPushButton:hover{background:rgba(255,255,255,0.10);color:white;}" % UI_FONT)
+        self.exit_btn.clicked.connect(self.close_box)
+        top.addWidget(self.exit_btn)
+        top.addStretch(1)
+        lay.addLayout(top)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText("Ask anything…")
+        self.edit.setMaxLength(500)
+        self.edit.setStyleSheet(
+            "QLineEdit{color:#f4f4f6;background:transparent;border:none;font:16px '%s';"
+            "selection-background-color:#6b6b78;}" % UI_FONT)
+        pal = self.edit.palette()
+        pal.setColor(pal.ColorRole.PlaceholderText, QColor(150, 150, 160))
+        self.edit.setPalette(pal)
+        self.edit.returnPressed.connect(self._send)
+        row.addWidget(self.edit, 1)
+        self.send_btn = QPushButton("↵")
+        self.send_btn.setCursor(Qt.PointingHandCursor)
+        self.send_btn.setFocusPolicy(Qt.NoFocus)
+        self.send_btn.setFixedSize(30, 28)
+        self.send_btn.setToolTip("Send (Enter)")
+        self.send_btn.setStyleSheet(
+            "QPushButton{color:#bdbdc6;background:transparent;border:none;font:18px '%s';}"
+            "QPushButton:hover{color:white;}" % UI_FONT)
+        self.send_btn.clicked.connect(self._send)
+        row.addWidget(self.send_btn)
+        lay.addLayout(row)
+
+    def open_box(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.edit.setFocus()
+
+    def close_box(self):
+        if self.isVisible():
+            self.hide()
+            self.closed.emit()
+
+    def _send(self):
+        text = self.edit.text().strip()
+        if not text:
+            return
+        self.history = (self.history + [text])[-20:]
+        self._hist_i = len(self.history)
+        self.edit.clear()
+        self.submitted.emit(text)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.close_box()
+            return
+        if e.key() in (Qt.Key_Up, Qt.Key_Down) and self.history:
+            self._hist_i = max(0, min(len(self.history), self._hist_i + (-1 if e.key() == Qt.Key_Up else 1)))
+            self.edit.setText(self.history[self._hist_i] if self._hist_i < len(self.history) else "")
+            return
+        super().keyPressEvent(e)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        g = QLinearGradient(r.topLeft(), r.bottomRight())
+        g.setColorAt(0.0, QColor(58, 58, 66, 246))
+        g.setColorAt(0.45, QColor(30, 30, 36, 246))
+        g.setColorAt(1.0, QColor(22, 22, 27, 246))
+        p.setPen(QPen(QColor(255, 255, 255, 34), 1))
+        p.setBrush(g)
+        p.drawRoundedRect(r, 22, 22)
+        shine = QLinearGradient(r.topLeft(), QPointF(r.left(), r.top() + 30))
+        shine.setColorAt(0, QColor(255, 255, 255, 22))
+        shine.setColorAt(1, QColor(255, 255, 255, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(shine)
+        p.drawRoundedRect(r.adjusted(1, 1, -1, -r.height() + 30), 21, 21)
+        p.end()
+
+
+class TimerClock(QWidget):
+    """A little cream alarm clock showing the focus or break countdown."""
+
+    clicked = Signal()
+    menu_requested = Signal(QPoint)
+
+    def __init__(self):
+        super().__init__()
+        _setup_overlay(self)
+        self.setWindowTitle("Martin the Cat timer")
+        self.text = "25:00"
+        self.phase = "focus"
+        self.progress = 0.0
+        self.paused = False
+        self.done = False
+        self.k = 1.0
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Click to pause or resume · right-click for more")
+        self.set_scale(1.0)
+
+    def set_scale(self, k):
+        self.k = max(0.7, min(1.6, k))
+        self.resize(int(136 * self.k), int(92 * self.k))
+
+    def set_state(self, text, phase, progress, paused=False, done=False):
+        changed = (text, phase, round(progress, 3), paused, done) != (
+            self.text, self.phase, round(self.progress, 3), self.paused, self.done)
+        self.text, self.phase, self.progress, self.paused, self.done = text, phase, progress, paused, done
+        if changed or paused or done:
+            self.update()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+        elif e.button() == Qt.RightButton:
+            self.menu_requested.emit(e.globalPosition().toPoint())
+
+    def paintEvent(self, _):
+        k = self.k
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        W, H = self.width(), self.height()
+        # feet and bells
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(176, 152, 120))
+        p.drawRoundedRect(QRectF(W * 0.18, H - 9 * k, 16 * k, 8 * k), 3 * k, 3 * k)
+        p.drawRoundedRect(QRectF(W * 0.82 - 16 * k, H - 9 * k, 16 * k, 8 * k), 3 * k, 3 * k)
+        p.setBrush(QColor(214, 192, 160))
+        p.drawRoundedRect(QRectF(W * 0.26, 1 * k, 18 * k, 9 * k), 4 * k, 4 * k)
+        p.drawRoundedRect(QRectF(W * 0.74 - 18 * k, 1 * k, 18 * k, 9 * k), 4 * k, 4 * k)
+        # body
+        body = QRectF(2 * k, 6 * k, W - 4 * k, H - 13 * k)
+        g = QLinearGradient(body.topLeft(), body.bottomLeft())
+        g.setColorAt(0, QColor(246, 236, 220))
+        g.setColorAt(0.6, QColor(234, 219, 196))
+        g.setColorAt(1, QColor(214, 196, 168))
+        p.setPen(QPen(QColor(190, 168, 136), 1.2))
+        p.setBrush(g)
+        p.drawRoundedRect(body, 20 * k, 20 * k)
+        # screen
+        scr = body.adjusted(11 * k, 11 * k, -11 * k, -12 * k)
+        sg = QLinearGradient(scr.topLeft(), scr.bottomLeft())
+        sg.setColorAt(0, QColor(52, 58, 68))
+        sg.setColorAt(1, QColor(30, 34, 41))
+        p.setPen(QPen(QColor(20, 22, 26), 1.5))
+        p.setBrush(sg)
+        p.drawRoundedRect(scr, 11 * k, 11 * k)
+        # progress bar
+        accent = QColor(242, 166, 90) if self.phase == "focus" else QColor(120, 208, 170)
+        bar = QRectF(scr.left() + 10 * k, scr.bottom() - 7 * k, scr.width() - 20 * k, 2.5 * k)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 30))
+        p.drawRoundedRect(bar, 1.2 * k, 1.2 * k)
+        p.setBrush(accent)
+        p.drawRoundedRect(QRectF(bar.left(), bar.top(), bar.width() * max(0.0, min(1.0, self.progress)),
+                                 bar.height()), 1.2 * k, 1.2 * k)
+        # label + digits
+        blink = (self.paused or self.done) and int(time.monotonic() * 2) % 2 == 0
+        f = QFont(UI_FONT)
+        f.setPixelSize(int(9 * k))
+        f.setBold(True)
+        f.setLetterSpacing(QFont.AbsoluteSpacing, 1.2 * k)
+        p.setFont(f)
+        p.setPen(QColor(accent.red(), accent.green(), accent.blue(), 220))
+        label = "PAUSED" if self.paused else ("BREAK" if self.phase == "break" else "FOCUS")
+        p.drawText(QRectF(scr.left(), scr.top() + 4 * k, scr.width(), 12 * k), Qt.AlignHCenter, label)
+        f = QFont(UI_FONT)
+        f.setPixelSize(int((26 if len(self.text) <= 5 else 20) * k))
+        f.setWeight(QFont.DemiBold)
+        p.setFont(f)
+        p.setPen(QColor(233, 240, 247, 90 if blink else 255))
+        p.drawText(QRectF(scr.left(), scr.top() + 10 * k, scr.width(), scr.height() - 16 * k),
+                   Qt.AlignCenter, self.text)
+        p.end()

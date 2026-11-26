@@ -1,0 +1,225 @@
+"""`Martin the Cat.exe --selftest`: runs the real app for ~40 seconds on a real Windows
+desktop (GitHub's build machine) and checks the parts that only Windows can show.
+
+It writes selftest-report.txt and two screenshots to the current folder and
+exits with 1 if a must-have check failed.
+"""
+
+import logging
+import os
+import subprocess
+import sys
+import time
+
+from PySide6.QtCore import QPoint, QTimer
+from PySide6.QtGui import QGuiApplication, QPainter, QPixmap
+
+from . import brain, claude, winapi
+from .focus import FOCUS
+
+log = logging.getLogger("martin.selftest")
+FAKE_TITLE = "Instagram - Martin the Cat self-test window"
+
+
+def fake_window(title):
+    """A stand-in for a distracting browser window, in its own process."""
+    from PySide6.QtWidgets import QApplication, QLabel
+    app = QApplication(sys.argv[:1])
+    w = QLabel("A very distracting feed. 📸")
+    w.setWindowTitle(title)
+    w.setStyleSheet("background:#fafafa;font:20px 'Segoe UI';padding:40px;")
+    w.resize(760, 460)
+    w.move(260, 180)
+    w.show()
+    w.raise_()
+    w.activateWindow()
+    QTimer.singleShot(90_000, app.quit)
+    return app.exec()
+
+
+class SelfTest:
+    def __init__(self, app):
+        self.app = app
+        self.results = []      # (name, ok, required, detail)
+        self.proc = None
+        self.fake = None
+        self.t0 = time.monotonic()
+
+    def check(self, name, ok, required=True, detail=""):
+        self.results.append((name, bool(ok), required, detail))
+        log.info("selftest %s: %s %s", name, "PASS" if ok else "FAIL", detail)
+
+    def start(self):
+        self.done = False
+        QTimer.singleShot(2500, self.step_windows)
+        QTimer.singleShot(150_000, self._watchdog)
+
+    def _watchdog(self):
+        if not self.done:
+            self.check("finished in time", False)
+            self.finish()
+
+    # 1. the cat is on screen, see-through, and clicks pass through its empty pixels
+    def step_windows(self):
+        a = self.app
+        try:
+            self.check("cat window visible", a.cat.isVisible())
+            hwnd = int(a.cat.winId())
+            style = winapi.ex_style(hwnd)
+            self.check("cat window is layered (per-pixel see-through)", style & 0x80000, required=False,
+                       detail="exstyle=%#x" % style)
+            img = a.cat.grab().toImage()
+            dpr = img.devicePixelRatio() or 1.0
+            solid = clear = None
+            for y in range(0, img.height(), 3):
+                for x in range(0, img.width(), 3):
+                    alpha = img.pixelColor(x, y).alpha()
+                    if solid is None and alpha > 250:
+                        solid = (x / dpr, y / dpr)
+                    if clear is None and alpha == 0:
+                        clear = (x / dpr, y / dpr)
+                if solid and clear:
+                    break
+            if winapi.IS_WINDOWS and solid and clear:
+                g = a.cat.mapToGlobal(QPoint(int(solid[0]), int(solid[1])))
+                hit_solid = winapi.window_at(*a.to_physical(g.x(), g.y()))
+                g = a.cat.mapToGlobal(QPoint(int(clear[0]), int(clear[1])))
+                hit_clear = winapi.window_at(*a.to_physical(g.x(), g.y()))
+                self.check("clicks on the cat reach the cat", hit_solid == hwnd, required=False,
+                           detail="hit=%s cat=%s" % (hit_solid, hwnd))
+                self.check("clicks next to the cat go through", hit_clear != hwnd, required=False,
+                           detail="hit=%s cat=%s" % (hit_clear, hwnd))
+            self.check("cat landed somewhere", a.sim.state != "fall", detail="state=%s y=%.0f" % (a.sim.state, a.sim.y))
+            self.check("found the taskbar edge", any(p.kind == "floor" for p in a.platforms))
+            self.check("Claude support is bundled", claude.available(), required=getattr(sys, "frozen", False))
+            if claude.available():
+                import anthropic
+                client = anthropic.Anthropic(api_key="sk-ant-selftest")
+                self.check("Claude client loads", client.beta.messages is not None, required=False)
+            self.check("API key encryption round-trip",
+                       winapi.unprotect(winapi.protect("sk-ant-test-123")) == "sk-ant-test-123")
+        except Exception as e:
+            log.exception("selftest step failed")
+            self.check("window checks ran", False, detail=repr(e))
+        QTimer.singleShot(200, self.step_chat)
+
+    # 2. talk to it
+    def step_chat(self):
+        a = self.app
+        try:
+            a.open_chat()
+            a.chat.edit.setText("can you help me focus for 30 minutes")
+            QTimer.singleShot(1500, self.step_chat_send)
+        except Exception as e:
+            log.exception("chat failed")
+            self.check("chat", False, detail=repr(e))
+            QTimer.singleShot(200, self.step_fake)
+
+    def step_chat_send(self):
+        a = self.app
+        a.chat._send()
+        ok = a.timer.phase == FOCUS and 29.5 * 60 < a.timer.remaining() <= 30 * 60
+        self.check("“help me focus for 30 minutes” starts a 30 min focus", ok,
+                   detail="phase=%s left=%.0fs" % (a.timer.phase, a.timer.remaining()))
+        self.check("clock shown", a.clock.isVisible())
+        QTimer.singleShot(2500, self.step_screenshot)
+
+    def step_screenshot(self):
+        self._screenshot("selftest-screen-1.png")
+        self._widgets("selftest-widgets.png")
+        QTimer.singleShot(200, self.step_fake)
+
+    # 3. a distracting window appears during focus: the cat must swat it
+    def step_fake(self):
+        if not winapi.IS_WINDOWS:
+            return self.finish()
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable, "--fake-window", FAKE_TITLE]
+        else:
+            script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "martin_the_cat.py")
+            cmd = [sys.executable, script, "--fake-window", FAKE_TITLE]
+        self.proc = subprocess.Popen(cmd)
+        self.fake_started = time.monotonic()
+        self.forced = False
+        QTimer.singleShot(1500, self.poll_fake)
+
+    def poll_fake(self):
+        a = self.app
+        waited = time.monotonic() - self.fake_started
+        if self.fake is None:
+            self.fake = next((w for w in winapi.list_windows(exclude_pid=a.pid) if w.title == FAKE_TITLE), None)
+        if self.fake is not None:
+            if winapi.is_minimized(self.fake.hwnd):
+                self.check("the cat minimized the distracting window", True,
+                           detail="after %.1fs%s" % (waited, " (chase started by the test)" if self.forced else ""))
+                self.check("distraction counted", a.config.day()["blocked"] >= 1)
+                return QTimer.singleShot(1500, self.finish)
+            fg = winapi.foreground_window()
+            if waited > 5 and not (fg and fg.hwnd == self.fake.hwnd):
+                winapi.bring_to_front(self.fake.hwnd)
+            if waited > 10 and not self.forced and a.chasing is None:
+                # Build machines don't always let a new window take the foreground; start the chase
+                # the way the watcher would have, so the rest of the path is still tested.
+                self.forced = True
+                info = next((w for w in winapi.list_windows(exclude_pid=a.pid) if w.title == FAKE_TITLE), None)
+                if info:
+                    a.chase(info, brain.find_distraction(info.title, info.process, a.config["distractions"]))
+            if waited > 12 and not getattr(self, "_shot2", False):
+                self._shot2 = True
+                self._screenshot("selftest-screen-2.png")
+        if waited > 40:
+            self.check("the cat minimized the distracting window", False,
+                       detail="window found=%s, chasing=%s, state=%s" % (bool(self.fake), a.chasing, a.sim.state))
+            return self.finish()
+        QTimer.singleShot(400, self.poll_fake)
+
+    # ---- helpers -------------------------------------------------------------------------
+    def _screenshot(self, name):
+        try:
+            QGuiApplication.primaryScreen().grabWindow(0).save(name)
+        except Exception:
+            log.exception("screenshot failed")
+
+    def _widgets(self, name):
+        """The app's own windows drawn onto a plain backdrop (no desktop needed)."""
+        a = self.app
+        try:
+            pm = QPixmap(900, 520)
+            pm.fill()
+            p = QPainter(pm)
+            p.drawPixmap(20, 20, a.cat.grab())
+            p.drawPixmap(470, 40, a.clock.grab())
+            p.fillRect(440, 200, 440, 140, "#2b2f36")
+            p.drawPixmap(460, 220, a.chat.grab())
+            a.bubble.say("Hello from the self-test! 🐾", 5)
+            p.drawPixmap(470, 380, a.bubble.grab())
+            p.end()
+            pm.save(name)
+        except Exception:
+            log.exception("widget capture failed")
+
+    def finish(self):
+        if getattr(self, "done", False):
+            return
+        self.done = True
+        a = self.app
+        if self.proc:
+            self.proc.kill()
+        log_path = os.path.join(os.environ.get("MARTIN_HOME", "."), "martin.log")
+        errors = []
+        try:
+            with open(log_path, encoding="utf-8") as f:
+                errors = [ln.strip() for ln in f if " ERROR " in ln or " CRITICAL " in ln]
+        except OSError:
+            pass
+        self.check("no errors in the log", not errors, detail="; ".join(errors[:3]))
+        failed = [r for r in self.results if r[2] and not r[1]]
+        lines = ["Martin the Cat self-test (%.0fs)" % (time.monotonic() - self.t0), ""]
+        for name, ok, req, detail in self.results:
+            lines.append("%-5s %s%s%s" % ("PASS" if ok else ("FAIL" if req else "WARN"), name,
+                                         "" if req else " (optional)", ("  [%s]" % detail) if detail else ""))
+        lines += ["", "RESULT: %s" % ("FAILED" if failed else "OK")]
+        with open("selftest-report.txt", "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        a._selftest_code = 1 if failed else 0
+        a.quit()

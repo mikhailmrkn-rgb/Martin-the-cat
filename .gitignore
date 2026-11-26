@@ -1,0 +1,17 @@
+# build output
+build/
+dist/
+*.exe
+*.spec
+
+# self-test output
+selftest-home/
+selftest-*.png
+selftest-report.txt
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/

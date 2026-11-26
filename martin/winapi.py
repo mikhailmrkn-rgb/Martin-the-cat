@@ -1,0 +1,377 @@
+"""The few Windows calls the cat needs, through ctypes (no extra packages).
+
+On other systems every function is a harmless no-op, so the rest of the app
+(and the tests) run anywhere.
+"""
+
+import base64
+import os
+import sys
+from dataclasses import dataclass
+
+IS_WINDOWS = sys.platform == "win32"
+
+
+@dataclass
+class WinInfo:
+    hwnd: int
+    title: str
+    process: str          # program file name, lower case (e.g. "chrome.exe")
+    rect: tuple           # (left, top, right, bottom) in physical pixels, visible frame
+    pid: int = 0
+    maximized: bool = False
+
+
+# Shell and system windows that are never "real" windows the cat should sit on.
+_SKIP_CLASSES = {
+    "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow",
+    "Windows.UI.Core.CoreWindow", "TopLevelWindowForOverflowXamlIsland", "Xaml_WindowedPopupClass",
+    "ForegroundStaging", "MultitaskingViewFrame", "XamlExplorerHostIslandWindow", "#32768",
+    "tooltips_class32", "SysShadow", "IME", "MSCTFIME UI", "Windows.Internal.Shell.TabProxyWindow",
+    "EdgeUiInputTopWndClass", "Shell_InputSwitchTopLevelWindow", "DummyDWMListenerWindow",
+}
+
+if IS_WINDOWS:
+    import ctypes
+    import ctypes.wintypes as wt
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    dwmapi = ctypes.WinDLL("dwmapi")
+    crypt32 = ctypes.WinDLL("crypt32")
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    user32.EnumWindows.argtypes = [WNDENUMPROC, wt.LPARAM]
+    user32.IsWindowVisible.argtypes = [wt.HWND]
+    user32.IsIconic.argtypes = [wt.HWND]
+    user32.IsZoomed.argtypes = [wt.HWND]
+    user32.IsWindow.argtypes = [wt.HWND]
+    user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+    user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    user32.GetForegroundWindow.restype = wt.HWND
+    user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+    user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    wt.UINT]
+    user32.WindowFromPoint.argtypes = [wt.POINT]
+    user32.WindowFromPoint.restype = wt.HWND
+    user32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    user32.GetAncestor.restype = wt.HWND
+    user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+    user32.MonitorFromWindow.restype = wt.HMONITOR
+    user32.SetForegroundWindow.argtypes = [wt.HWND]
+    _GetWindowLong = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+    _GetWindowLong.argtypes = [wt.HWND, ctypes.c_int]
+    _GetWindowLong.restype = ctypes.c_ssize_t
+    dwmapi.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+    kernel32.OpenProcess.restype = wt.HANDLE
+    kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wt.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    user32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ctypes.POINTER(MONITORINFO)]
+
+    GWL_EXSTYLE = -20
+    WS_EX_TRANSPARENT = 0x20
+    WS_EX_TOOLWINDOW = 0x80
+    WS_EX_LAYERED = 0x80000
+    WS_EX_NOACTIVATE = 0x08000000
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    DWMWA_CLOAKED = 14
+    SW_MINIMIZE = 6
+    HWND_TOPMOST = wt.HWND(-1)
+    SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_NOOWNERZORDER = 0x1, 0x2, 0x10, 0x200
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    GA_ROOT = 2
+
+_process_names = {}
+
+
+def _text(hwnd):
+    n = user32.GetWindowTextLengthW(hwnd)
+    if n <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(hwnd, buf, n + 1)
+    return buf.value
+
+
+def _class(hwnd):
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, buf, 256)
+    return buf.value
+
+
+def _pid(hwnd):
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def _process(pid):
+    if pid in _process_names:
+        return _process_names[pid]
+    name = ""
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if h:
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wt.DWORD(1024)
+            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                name = os.path.basename(buf.value).lower()
+        finally:
+            kernel32.CloseHandle(h)
+    if len(_process_names) > 500:
+        _process_names.clear()
+    _process_names[pid] = name
+    return name
+
+
+def _frame(hwnd):
+    r = wt.RECT()
+    if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(r), ctypes.sizeof(r)) != 0:
+        if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+            return None
+    return (r.left, r.top, r.right, r.bottom)
+
+
+def _cloaked(hwnd):
+    v = wt.DWORD()
+    if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(v), ctypes.sizeof(v)) != 0:
+        return False
+    return v.value != 0
+
+
+def _info(hwnd, need_title=True):
+    if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd) or _cloaked(hwnd):
+        return None
+    ex = _GetWindowLong(hwnd, GWL_EXSTYLE)
+    if ex & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE):
+        return None
+    if ex & WS_EX_TRANSPARENT and ex & WS_EX_LAYERED:   # click-through overlays
+        return None
+    if _class(hwnd) in _SKIP_CLASSES:
+        return None
+    title = _text(hwnd)
+    if need_title and not title:
+        return None
+    rect = _frame(hwnd)
+    if not rect or rect[2] - rect[0] < 120 or rect[3] - rect[1] < 60:
+        return None
+    pid = _pid(hwnd)
+    return WinInfo(int(hwnd), title, _process(pid), rect, pid, bool(user32.IsZoomed(hwnd)))
+
+
+def list_windows(exclude_pid=None):
+    """Visible top-level app windows, front-most first."""
+    if not IS_WINDOWS:
+        return []
+    found = []
+
+    def cb(hwnd, _):
+        try:
+            info = _info(hwnd)
+            if info and info.pid != exclude_pid:
+                found.append(info)
+        except Exception:
+            pass
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    return found
+
+
+def foreground_window():
+    if not IS_WINDOWS:
+        return None
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    try:
+        return _info(hwnd, need_title=False)
+    except Exception:
+        return None
+
+
+def window_rect(hwnd):
+    if not IS_WINDOWS or not user32.IsWindow(hwnd):
+        return None
+    return _frame(hwnd)
+
+
+def is_alive(hwnd):
+    return bool(IS_WINDOWS and user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd)
+                and not user32.IsIconic(hwnd))
+
+
+def is_minimized(hwnd):
+    return bool(IS_WINDOWS and user32.IsIconic(hwnd))
+
+
+def minimize(hwnd):
+    """Minimizes another program's window. False if Windows didn't let us."""
+    if not IS_WINDOWS:
+        return False
+    user32.ShowWindow(hwnd, SW_MINIMIZE)
+    return bool(user32.IsIconic(hwnd))
+
+
+def make_topmost(hwnd):
+    if IS_WINDOWS and hwnd:
+        user32.SetWindowPos(wt.HWND(hwnd), HWND_TOPMOST, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+
+
+def bring_to_front(hwnd):
+    if IS_WINDOWS and hwnd:
+        user32.SetForegroundWindow(wt.HWND(hwnd))
+
+
+def window_at(x, y):
+    """Top-level window under a physical screen point (respects click-through pixels)."""
+    if not IS_WINDOWS:
+        return 0
+    hwnd = user32.WindowFromPoint(wt.POINT(int(x), int(y)))
+    return int(user32.GetAncestor(hwnd, GA_ROOT) or 0) if hwnd else 0
+
+
+def ex_style(hwnd):
+    return int(_GetWindowLong(hwnd, GWL_EXSTYLE)) if IS_WINDOWS else 0
+
+
+def is_fullscreen(info):
+    """True for a game/video covering its whole monitor (not the desktop itself)."""
+    if not IS_WINDOWS or info is None:
+        return False
+    mon = user32.MonitorFromWindow(info.hwnd, 2)
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(MONITORINFO)
+    if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+        return False
+    r = wt.RECT()
+    user32.GetWindowRect(info.hwnd, ctypes.byref(r))
+    m = mi.rcMonitor
+    return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
+
+
+def idle_seconds():
+    """Seconds since the last keyboard/mouse input anywhere."""
+    if not IS_WINDOWS:
+        return 0.0
+    lii = LASTINPUTINFO()
+    lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
+    if not user32.GetLastInputInfo(ctypes.byref(lii)):
+        return 0.0
+    return ((kernel32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF) / 1000.0
+
+
+# ---- start with Windows ------------------------------------------------------
+_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def launch_command():
+    if getattr(sys, "frozen", False):
+        return '"%s"' % sys.executable
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "martin_the_cat.py"))
+    return '"%s" "%s"' % (pyw if os.path.exists(pyw) else sys.executable, script)
+
+
+def set_autostart(enabled, name="Martin the Cat"):
+    if not IS_WINDOWS:
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if enabled:
+                winreg.SetValueEx(k, name, 0, winreg.REG_SZ, launch_command())
+            else:
+                try:
+                    winreg.DeleteValue(k, name)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False
+
+
+# ---- keep the API key out of plain sight (Windows DPAPI, per user) -----------
+def protect(text):
+    if not text:
+        return ""
+    if not IS_WINDOWS:
+        return "plain:" + text
+    data = text.encode("utf-8")
+    blob_in = DATA_BLOB(len(data), ctypes.cast(ctypes.create_string_buffer(data, len(data)),
+                                               ctypes.POINTER(ctypes.c_char)))
+    blob_out = DATA_BLOB()
+    if not crypt32.CryptProtectData(ctypes.byref(blob_in), "Martin the Cat", None, None, None, 1,
+                                    ctypes.byref(blob_out)):
+        return "plain:" + text
+    try:
+        return "dpapi:" + base64.b64encode(ctypes.string_at(blob_out.pbData, blob_out.cbData)).decode()
+    finally:
+        kernel32.LocalFree(blob_out.pbData)
+
+
+def unprotect(stored):
+    if not stored:
+        return ""
+    if stored.startswith("plain:"):
+        return stored[6:]
+    if not stored.startswith("dpapi:") or not IS_WINDOWS:
+        return ""
+    data = base64.b64decode(stored[6:])
+    blob_in = DATA_BLOB(len(data), ctypes.cast(ctypes.create_string_buffer(data, len(data)),
+                                               ctypes.POINTER(ctypes.c_char)))
+    blob_out = DATA_BLOB()
+    if not crypt32.CryptUnprotectData(ctypes.byref(blob_in), None, None, None, None, 1, ctypes.byref(blob_out)):
+        return ""
+    try:
+        return ctypes.string_at(blob_out.pbData, blob_out.cbData).decode("utf-8")
+    finally:
+        kernel32.LocalFree(blob_out.pbData)
+
+
+# ---- a soft two-note chime ---------------------------------------------------
+def play_chime(path):
+    if IS_WINDOWS:
+        import winsound
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        return True
+    return False
+
+
+def write_chime(path):
+    import math
+    import struct
+    import wave
+    rate = 22050
+    notes = [(0.0, 784.0), (0.16, 1175.0)]   # G5 then D6
+    n = int(rate * 1.3)
+    samples = []
+    for i in range(n):
+        t = i / rate
+        v = 0.0
+        for start, f in notes:
+            if t >= start:
+                u = t - start
+                env = math.exp(-u * 4.2) * min(1.0, u * 200)
+                v += env * (math.sin(2 * math.pi * f * u) + 0.25 * math.sin(4 * math.pi * f * u))
+        samples.append(int(max(-1.0, min(1.0, v * 0.28)) * 32767))
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(struct.pack("<%dh" % len(samples), *samples))

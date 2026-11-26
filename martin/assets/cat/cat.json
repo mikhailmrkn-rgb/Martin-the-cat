@@ -1,0 +1,58 @@
+{
+ "sit": {
+  "file": "sit.png",
+  "w": 373,
+  "h": 380,
+  "ground_x": 175,
+  "ground_y": 372,
+  "faces": "left"
+ },
+ "sit_front": {
+  "file": "sit_front.png",
+  "w": 247,
+  "h": 390,
+  "ground_x": 106,
+  "ground_y": 383,
+  "faces": "front"
+ },
+ "walk": {
+  "file": "walk.png",
+  "w": 276,
+  "h": 520,
+  "ground_x": 124,
+  "ground_y": 512,
+  "faces": "right"
+ },
+ "approach": {
+  "file": "approach.png",
+  "w": 314,
+  "h": 450,
+  "ground_x": 146,
+  "ground_y": 441,
+  "faces": "front"
+ },
+ "curl": {
+  "file": "curl.png",
+  "w": 356,
+  "h": 270,
+  "ground_x": 161,
+  "ground_y": 262,
+  "faces": "front"
+ },
+ "peek": {
+  "file": "peek.png",
+  "w": 263,
+  "h": 290,
+  "ground_x": 124,
+  "ground_y": 279,
+  "faces": "front"
+ },
+ "peek_sleep": {
+  "file": "peek_sleep.png",
+  "w": 263,
+  "h": 290,
+  "ground_x": 136,
+  "ground_y": 278,
+  "faces": "front"
+ }
+}

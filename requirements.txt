@@ -1,0 +1,2 @@
+PySide6-Essentials>=6.6
+anthropic>=2.0
