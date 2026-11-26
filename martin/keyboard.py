@@ -156,6 +156,12 @@ class PawKeyboard(QWidget):
                 return g.bottom() + 1
         return fallback
 
+    def board_rect(self):
+        """(left, top, right, bottom) of the keyboard on the screen."""
+        g = self.geometry()
+        b = self.board
+        return (g.x() + b.left(), g.y() + b.top(), g.x() + b.right(), g.y() + b.bottom())
+
     def board_center(self):
         g = self.geometry()
         return (g.x() + self.board.center().x(), g.y() + self.board.center().y())

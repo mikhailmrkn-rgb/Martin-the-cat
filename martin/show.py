@@ -144,24 +144,54 @@ class Show:
         action()
         yield from self._until(lambda: sim.state == "idle", 2.0)
 
-    def _type(self, text, focus_ok, near_x, avoid=None, enter_after=0.4):
-        """The keyboard pops up, the paw types `text` key by key (each key is really typed into the
-        focused window), then presses Enter. Stops if the focus moves somewhere else."""
+    def _keyboard_up(self, text, avoid=None):
+        """The keyboard pops up (beside `avoid`, the Start menu, if there's room) and Martin goes to
+        sit next to it - not under the Start menu, which Windows always draws on top of him."""
         kb = self.env.keyboard
-        kb.show_board(text, near_x, avoid)
+        kb.show_board(text, self.sim.x, avoid)
         self.gaze = kb.board_center()
+        if avoid is not None:
+            yield from self._sit_by(kb.board_rect(), avoid)
         yield from self._wait(0.35)
+
+    def _sit_by(self, board, avoid):
+        sim = self.sim
+        pad = 0.3 * sim.size
+
+        def hidden(x):
+            return avoid[0] - pad < x < avoid[2] + pad
+        if not hidden(sim.x) and abs(sim.x - (board[0] + board[2]) / 2) < (board[2] - board[0]) / 2 + 2 * sim.size:
+            return
+        for x in (board[2] + 0.55 * sim.size, board[0] - 0.55 * sim.size):
+            floor = self.env.floor_at(x)
+            if floor is not None and floor.holds(x) and not hidden(x):
+                yield from self._walk_to(x, floor, timeout=4.0)
+                sim.facing = 1 if (board[0] + board[2]) / 2 > sim.x else -1
+                return
+
+    def _keyboard_down(self):
+        yield from self._wait(0.3)
+        self.env.keyboard.hide_board()
+        self.gaze = None
+
+    def _type(self, text, focus_ok):
+        """The paw types `text` key by key; each key is really typed into the focused window. Stops
+        if the focus moves somewhere else (a blink while Windows switches windows is fine)."""
+        kb = self.env.keyboard
         pace = typing_pace(text)
         for ch in text:
-            if not focus_ok() and not (yield from self._until(focus_ok, 0.5)):   # (a blink while Windows
-                raise Fallback("something else got the keyboard focus while Martin was typing")   # switches)
+            if not focus_ok() and not (yield from self._until(focus_ok, 0.5)):
+                raise Fallback("something else got the keyboard focus while Martin was typing")
             yield from self._wait(kb.aim(ch, pace * 0.65))
             kb.press(ch)
             self.env.type_text(ch)
             self.typed += ch
             yield from self._wait(pace * 0.35)
             kb.release()
-        yield from self._wait(enter_after)
+
+    def _enter(self, focus_ok, after=0.3):
+        kb = self.env.keyboard
+        yield from self._wait(after)
         if not focus_ok() and not (yield from self._until(focus_ok, 0.5)):
             raise Fallback("something else got the keyboard focus before Enter")
         yield from self._wait(kb.aim("\n", 0.12))
@@ -169,9 +199,6 @@ class Show:
         self.env.send_key(VK_RETURN)
         yield from self._wait(0.12)
         kb.release()
-        yield from self._wait(0.35)
-        kb.hide_board()
-        self.gaze = None
 
     # ---- the scripts --------------------------------------------------------------------------
     def _start_app(self, text):
@@ -189,12 +216,19 @@ class Show:
                 raise Fallback("the Start menu didn't open (focus: %s)" % env.describe_focus())
         yield from self._wait(0.45)                  # Start search gets ready
         log.info("Start is open, typing %r (focus: %s)", text, env.describe_focus())
-        yield from self._type(text, env.start_open, self.sim.x, avoid=env.focus_rect(), enter_after=0.9)
-        log.info("pressed Enter in Start search (focus: %s)", env.describe_focus())
-        if not (yield from self._until(lambda: not env.start_open(), 5.0)):
-            env.send_key(VK_ESCAPE)
-            raise Fallback("Start search didn't open it (focus: %s)" % env.describe_focus())
+        yield from self._keyboard_up(text, avoid=env.focus_rect())
+        yield from self._type(text, env.start_open)
+        yield from self._enter(env.start_open, after=0.9)
+        # Start search closes as soon as Enter opens something. If it's still there, the results
+        # weren't ready yet (the first search after starting Windows can be slow): press Enter again.
+        if not (yield from self._until(lambda: not env.start_open(), 2.5)):
+            log.info("Start search is still open, pressing Enter again (focus: %s)", env.describe_focus())
+            yield from self._enter(env.start_open, after=0.5)
+            if not (yield from self._until(lambda: not env.start_open(), 5.0)):
+                env.send_key(VK_ESCAPE)
+                raise Fallback("Start search didn't open it (focus: %s)" % env.describe_focus())
         log.info("Start search opened it (focus: %s)", env.describe_focus())
+        yield from self._keyboard_down()
         return "Martin pressed the Start button and typed “%s”" % text
 
     def _browser(self, text):
@@ -230,5 +264,9 @@ class Show:
         in_browser = lambda: env.focused_process() == process      # noqa: E731
         if not in_browser():
             raise Fallback("the browser lost the focus")
-        yield from self._type(text, in_browser, self.sim.x, enter_after=0.3)
+        yield from self._keyboard_up(text)
+        yield from self._type(text, in_browser)
+        yield from self._enter(in_browser)
+        yield from self._keyboard_down()
+        log.info("typed into the browser (focus: %s)", env.describe_focus())
         return "Martin jumped up to %s's address bar and typed “%s”" % (env.browser_name(process), text)

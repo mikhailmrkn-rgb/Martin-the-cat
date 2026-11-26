@@ -21,7 +21,10 @@ class Keyboard:
         self.visible = True
 
     def board_center(self):
-        return (900.0, 760.0)
+        return (1250.0, 770.0)
+
+    def board_rect(self):
+        return (1060.0, 690.0, 1440.0, 846.0)
 
     def aim(self, ch, seconds):
         return seconds
@@ -39,8 +42,9 @@ class Keyboard:
 class Win:
     """Start menu, a browser and the keyboard focus (`fg`), roughly like Windows does them."""
 
-    def __init__(self, browser_open=True, start_works=True, launches=True):
+    def __init__(self, browser_open=True, start_works=True, launches=True, slow_results=False):
         self.keyboard = Keyboard()
+        self.slow_results = slow_results       # the first Enter comes before Start search has results
         self.fg = "desktop"
         self.typed = ""
         self.keys = []
@@ -73,7 +77,10 @@ class Win:
 
     def send_key(self, vk, *mods):
         self.keys.append((vk,) + mods)
-        if vk == VK_RETURN and self.fg == "start" and self.launches:
+        if vk == VK_RETURN and self.fg == "start" and self.slow_results:
+            self.slow_results = False
+            self.log.append("enter too early")
+        elif vk == VK_RETURN and self.fg == "start" and self.launches:
             self.log.append("launched " + self.typed)
             if self.typed == "Google Chrome":
                 self.browser_open = True
@@ -147,13 +154,27 @@ def test_martin_opens_an_app_from_the_start_menu():
     def watch(show, sim):
         if env.log == ["win"] and "x" not in seen:
             seen["x"] = sim.x                    # where Martin was when he pressed Start
-    out, sim, t = run(env, "start", "Spotify", each=watch)
+    def watch_more(show, sim):
+        watch(show, sim)
+        if len(show.typed) == 3:
+            seen["typing_x"] = sim.x
+    out, sim, t = run(env, "start", "Spotify", each=watch_more)
     assert out["result"] == "Martin pressed the Start button and typed “Spotify”"
     assert env.log == ["win", "launched Spotify"] and env.typed == "Spotify"
     assert env.keyboard.pressed == list("Spotify") + ["\n"] and not env.keyboard.visible
     assert env.keyboard.shown == [("Spotify", (560, 300, 1040, 852))]      # kept beside the Start menu
     assert env.stamps == [(24, 876)] and seen["x"] < 120                    # he walked over and pounced
     assert t < 20
+    # while the paw types he sits by the keyboard, not under the Start menu (Windows draws it over him)
+    assert not 560 - 45 < seen["typing_x"] < 1040 + 45 and 1000 < seen["typing_x"] < 1600
+
+
+def test_a_second_enter_when_start_search_was_slow():
+    env = Win(browser_open=False, slow_results=True)
+    out, _, _ = run(env, "start", "Notepad")
+    assert out["result"] is not None, out
+    assert env.log == ["win", "enter too early", "launched Notepad"]
+    assert env.keyboard.pressed == list("Notepad") + ["\n", "\n"]
 
 
 def test_typing_stops_if_the_focus_moves():

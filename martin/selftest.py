@@ -246,8 +246,7 @@ class SelfTest:
             self._shot_for_log("show %d typing" % n)
         if a.show.active and a.show.typed and not a.keyboard.showing and not getattr(self, "_enter_shot", 0) == n:
             self._enter_shot = n
-            if n == 1:
-                QTimer.singleShot(1200, lambda: self._shot_for_log("show %d 1.2 s after Enter" % n))
+            QTimer.singleShot(1200, lambda: self._shot_for_log("show %d 1.2 s after Enter" % n))
         result = self.show_out.get("r")
         found = self.show_found() if result is not None else []
         if result is not None and (found or waited > 90 or time.monotonic() - self.show_done_t > 10):

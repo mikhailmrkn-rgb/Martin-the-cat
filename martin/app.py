@@ -217,7 +217,12 @@ class ShowEnv:
         winapi.window_command(hwnd, "focus")
 
     def browsers(self):
-        return [(w.hwnd, self.app.to_logical(w.rect), w.process, w.title) for w in winapi.browser_windows()]
+        found = [(w.hwnd, self.app.to_logical(w.rect), w.process, w.title) for w in winapi.browser_windows()]
+        if not found:     # a browser that's just starting may have no title yet: the focused window counts
+            fg = winapi.foreground_raw()
+            if fg and fg[2] in winapi.BROWSERS and fg[3] and fg[3][2] - fg[3][0] > 300:
+                found = [(fg[0], self.app.to_logical(fg[3]), fg[2], "")]
+        return found
 
     def default_browser(self):
         found = winapi.default_browser()
