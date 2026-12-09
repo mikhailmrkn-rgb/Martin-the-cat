@@ -143,13 +143,16 @@ def resolve_mmproj_url(key, files=None):
 
 
 def install_model(key, progress=None, cancel=None):
-    """Downloads the model: one file, or every part of a split model (the finished ones are kept, so an
-    interrupted download carries on where it stopped)."""
+    """Downloads the model: one file, or every part of a split model (the finished parts are kept, so an
+    interrupted download carries on where it stopped). The files are saved under the names Martin looks for,
+    whatever they are called in the repository."""
     if models.model_installed(key):
         return models.model_path(key)
     urls = resolve_model_urls(key)
-    names = models.part_names(urllib.parse.unquote(urls[0].rsplit("/resolve/main/", 1)[-1]))
-    dests = [models._local(n) for n in names]
+    dests = models.part_paths(key)
+    if len(urls) != len(dests):
+        raise IOError("%s has %d file(s) in its repository, not the %d that Martin expects" % (
+            models.MODELS[key]["label"], len(urls), len(dests)))
     grand = models.MODELS[key]["size_gb"] * 1e9
     done_before = 0
     for url, dest in zip(urls, dests):

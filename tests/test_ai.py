@@ -625,3 +625,22 @@ def test_thinking_text_is_counted_but_not_shown():
         assert s.reasoning_chars == len("Hmm, let me think.")
     finally:
         fake.close()
+
+
+def test_a_renamed_file_in_the_repository_is_saved_where_martin_looks(aidir, monkeypatch):
+    fetched = []
+    _fake_fetch(monkeypatch, fetched)
+    renamed = [f.replace("Qwen4-35B-A3B-UD", "Qwen4-35B-A3B-v2-UD") for f in QWEN4_FILES]
+    monkeypatch.setattr(download, "repo_files", lambda repo: renamed)
+    download.install_model("qwen4-35b-a3b")
+    assert models.model_installed("qwen4-35b-a3b") and all(os.path.isfile(p) for p in models.part_paths("qwen4-35b-a3b"))
+    assert fetched == [os.path.basename(p) for p in models.part_paths("qwen4-35b-a3b")]   # (the saved names, not the repo's)
+    # a small model whose file was renamed
+    monkeypatch.setattr(download, "repo_files", lambda repo: ["Qwen3.5-4B-q4_k_m.gguf", "mmproj-F16.gguf"])
+    download.install_model("qwen3.5-4b")
+    assert models.model_installed("qwen3.5-4b") and models.ready("qwen3.5-4b")
+    # a repository with another number of parts is refused, not half-saved
+    monkeypatch.setattr(download, "repo_files", lambda repo: [f for f in QWEN4_FILES if "00002-of-00002" not in f or "IQ3" in f])
+    monkeypatch.setattr(download, "resolve_model_urls", lambda key, files=None: ["http://x/only-one.gguf"])
+    with pytest.raises(IOError, match="not the 2"):
+        download.install_model("qwen4-35b-a3b-3bit")
