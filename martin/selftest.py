@@ -110,6 +110,7 @@ class SelfTest:
                        detail="%d apps, e.g. %s" % (len(apps), ", ".join(a for a, _ in apps[:4])))
             self.check_documents()
             self.check_drawing_parts()
+            self.check_look()
             self.check("API key encryption round-trip",
                        winapi.unprotect(winapi.protect("sk-ant-test-123")) == "sk-ant-test-123")
         except Exception as e:
@@ -139,7 +140,8 @@ class SelfTest:
             a.chat.set_progress(0.4, "Painting… step 1 of 1")
             shown = a.chat.progress.isVisible()
             a.chat.add_picture(pic, "0.1 s")
-            has_img = "<img" in a.chat.log.toHtml()
+            from .chatbox import RoundedPicture
+            has_img = any(w.kind == "picture" and w.findChildren(RoundedPicture) for w in a.chat.view.widgets())
             a.chat.set_progress(None)
             ok = ok and shown and has_img and not a.chat.progress.isVisible()
             detail = "progress %.2f -> %.2f -> %.2f, bar shown=%s, picture shown=%s" % (v1, v2, v3, shown, has_img)
@@ -294,6 +296,72 @@ class SelfTest:
         QTimer.singleShot(250, self.poll_show)
 
     # ---- helpers -------------------------------------------------------------------------
+    def _pixmap_for_log(self, label, pixmap, width=520):
+        """A picture of one of the app's own windows as text in the build log (like _shot_for_log)."""
+        try:
+            import base64
+            from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+            img = pixmap.toImage()
+            if img.width() > width:
+                img = img.scaledToWidth(width, Qt.SmoothTransformation)
+            data = QByteArray()
+            buf = QBuffer(data)
+            buf.open(QIODevice.WriteOnly)
+            img.save(buf, "JPEG", 72)
+            with open("selftest-shots.txt", "a", encoding="ascii") as f:
+                f.write("SHOT %s|%s\n" % (label.replace("|", "/"), base64.b64encode(bytes(data)).decode("ascii")))
+        except Exception:
+            log.exception("window picture for the log failed")
+
+    def check_look(self):
+        """The new look on a real Windows desktop: the chat with every kind of message, Settings and a menu,
+        printed into the build log as small pictures so the fonts and colours can be looked at."""
+        import tempfile
+        from PySide6.QtGui import QColor, QImage, QPainter
+        from PySide6.QtWidgets import QMenu
+        a = self.app
+        try:
+            folder = tempfile.mkdtemp(prefix="martin-look-")
+            pic = os.path.join(folder, "Martin 2026-12-09 - a castle in the clouds.png")
+            img = QImage(512, 384, QImage.Format_RGB32)
+            img.fill(QColor("#e8736c"))
+            p = QPainter(img)
+            p.fillRect(0, 0, 512, 190, QColor("#2a1f5c"))
+            p.end()
+            img.save(pic)
+            doc = os.path.join(folder, "Shopping list.docx")
+            open(doc, "wb").write(b"x")
+            c = a.chat
+            a.open_chat()
+            c.clear()
+            self._pixmap_for_log("look 1: the hello", c.grab())
+            c.add_user("Draw me a castle in the clouds, then make a shopping list in Word")
+            c.add_tool("painting a picture")
+            c.add_picture(pic, "1.4 s on a graphics card")
+            c.add_answer("Here you go! 🎨 A castle floating above the clouds.")
+            c.add_made(doc)
+            c.add_answer("Done - I made the **Shopping list** and opened it. More at https://example.com/a/long/link")
+            c.add_user("thanks!", [pic])
+            c.start_answer()
+            c.set_progress(0.46, "Painting… · your graphics card")
+            c.progress.shown = 0.46
+            QTimer.singleShot(400, lambda: self._pixmap_for_log("look 2: a conversation", self.app.chat.grab()))
+            from .settings_dialog import SettingsDialog
+            d = SettingsDialog(a.config, a.avatar, open_setup=lambda: None, open_drawing=lambda: None)
+            d.show()
+            QTimer.singleShot(600, lambda: (self._pixmap_for_log("look 3: settings", d.grab()), d.close()))
+            m = QMenu()
+            from . import theme
+            theme.round_menu(m)
+            a._menu_actions(m)
+            QTimer.singleShot(800, lambda: (self._pixmap_for_log("look 4: menu", m.grab(), 300), m.close()))
+            m.popup(QPoint(40, 40))
+            QTimer.singleShot(1200, lambda: (c.set_progress(None), c.clear()))
+            self.check("the new look draws", True, required=False, detail="chat, settings and menu captured")
+        except Exception as e:
+            log.exception("look check failed")
+            self.check("the new look draws", False, required=False, detail=repr(e))
+
     def _shot_for_log(self, label):
         """A small screenshot as text (JPEG, base64), printed in the build log: the CI machine's
         files can't always be fetched, but its log can."""

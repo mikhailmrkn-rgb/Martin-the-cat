@@ -1,5 +1,6 @@
 """Clicking a link in the chat opens it with Windows: it never turns a picture into garbled text."""
 import os
+import re
 
 import pytest
 
@@ -10,7 +11,7 @@ pytest.importorskip("PySide6.QtWidgets")
 def opened(monkeypatch):
     from martin import links
     got = {"urls": [], "revealed": []}
-    monkeypatch.setattr(links, "_desktop_open", lambda url: got["urls"].append(url.toString()) or True)
+    monkeypatch.setattr(links, "_desktop_open", lambda url: got["urls"].append(url.toString(links.QUrl.FullyEncoded)) or True)
     monkeypatch.setattr(links, "reveal", lambda path: got["revealed"].append(path) or True)
     return got
 
@@ -32,6 +33,22 @@ def test_which_links_are_opened(tmp_path, opened):
     assert len(opened["urls"]) == n
 
 
+def test_awkward_file_names_still_open(tmp_path, opened):
+    """Pictures are named after their prompt: spaces, %, #, brackets and non-English letters must all work."""
+    from martin import links
+    from martin.chatbox import _file_url
+    names = ["Martin 2026-12-09 194017 - a ginger cat.png", "100% done #1 (v2).png", "рыжий кот & шляпа.png",
+             "what?.png", "a+b.png"]
+    for name in names:
+        f = tmp_path / name
+        f.write_bytes(b"x")
+        before = len(opened["urls"])
+        assert links.open_link(_file_url(str(f))), name
+        assert len(opened["urls"]) == before + 1
+        url = links.QUrl(opened["urls"][-1])
+        assert os.path.samefile(url.toLocalFile(), f), name
+
+
 def test_show_in_folder_selects_the_file(tmp_path, opened):
     from martin import links
     pic = tmp_path / "my pic (1).png"
@@ -43,34 +60,29 @@ def test_show_in_folder_selects_the_file(tmp_path, opened):
 
 
 def test_clicking_a_picture_in_the_chat_opens_it_and_does_not_show_its_bytes(tmp_path, opened):
-    """The reported bug: one click on a picture turned the chat into the file's raw bytes."""
-    from PySide6.QtCore import QPoint, Qt
+    """The reported bug: one click on a picture turned the chat into the file's raw bytes. Now a click
+    goes to Windows, and 'Show in folder' selects the file."""
+    from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from fake_sd import make_png
-    from martin.widgets import ChatBox
+    from martin.chatbox import ChatBox, RoundedPicture
     app = QApplication.instance() or QApplication([])
     pic = tmp_path / "Martin castle.png"
     pic.write_bytes(make_png(300, 200) + b'tEXtparameters\x00version: 0.0.0 var { prompt = "a castle" }')
     chat = ChatBox()
-    chat.resize(460, 96)
     chat.show()
     chat.add_user("/draw a castle in the clouds")
     chat.add_picture(str(pic), "1.4 s on GeForce RTX 3060")
     app.processEvents()
-    log = chat.log
-    spots = {}
-    for y in range(0, log.viewport().height(), 5):
-        for x in range(0, log.viewport().width(), 5):
-            href = log.anchorAt(QPoint(x, y))
-            if href and href not in spots:
-                spots[href] = QPoint(x, y)
-    assert any(h.startswith("file:") for h in spots) and any(h.startswith("reveal:") for h in spots)
-    text = log.toPlainText()
-    for href, point in spots.items():
-        QTest.mouseClick(log.viewport(), Qt.LeftButton, Qt.NoModifier, point)
-        app.processEvents()
-        assert log.toPlainText() == text and log.source().isEmpty(), href      # nothing was loaded into the chat
-    assert any(u.endswith("Martin%20castle.png") or u.endswith("Martin castle.png") for u in opened["urls"])
-    assert opened["revealed"] == [str(pic)]
+    (card,) = [w for w in chat.view.widgets() if w.kind == "picture"]
+    (picture,) = card.findChildren(RoundedPicture)
+    QTest.mouseClick(picture, Qt.LeftButton)
+    assert len(opened["urls"]) == 1 and opened["urls"][0].endswith("Martin%20castle.png")
+    assert card.caption.openExternalLinks() is False             # a link is never followed by the widget itself
+    hrefs = set(re.findall(r"href='([^']*)'", card.html()))
+    assert any(h.startswith("file:") for h in hrefs) and any(h.startswith("reveal:") for h in hrefs)
+    for href in hrefs:
+        card.caption.linkActivated.emit(href)                    # (what clicking either link does)
+    assert opened["revealed"] == [str(pic)] and len(opened["urls"]) == 2
     chat.hide()

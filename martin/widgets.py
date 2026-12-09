@@ -6,17 +6,15 @@ sends clicks to their visible pixels, so the empty parts never get in the way.
 
 import math
 import os
-import re
-import tempfile
 import time
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QKeySequence, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap, QRadialGradient, QRegion)
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QTextBrowser, QVBoxLayout, QWidget)
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath, QPen,
+                           QPixmap, QRadialGradient, QRegion)
+from PySide6.QtWidgets import QApplication, QWidget
 
-from .links import open_link, reveal_link
+from . import theme
+
 
 UI_FONT = "Segoe UI"
 
@@ -418,8 +416,7 @@ class SpeechBubble(QWidget):
         self.opacity = 0.0
         self._fade_to = 0.0
         self._hide_at = 0.0
-        self.font_ = QFont(UI_FONT)
-        self.font_.setPixelSize(14)
+        self.font_ = theme.font(14)
         self.tail_x = 0.0
         self._timer = QTimer(self, interval=33, timeout=self._tick)
 
@@ -479,22 +476,22 @@ class SpeechBubble(QWidget):
         p.setOpacity(self.opacity)
         body = QRectF(2, 2, self.width() - 4, self.height() - 16)
         path = QPainterPath()
-        path.addRoundedRect(body, 14, 14)
-        tail = QPainterPath()
+        path.addRoundedRect(body, 17, 17)
+        tail = QPainterPath()                         # a soft, curved tail
         tx = self.tail_x
         tail.moveTo(tx - 9, body.bottom() - 1)
-        tail.lineTo(tx, self.height() - 3)
-        tail.lineTo(tx + 9, body.bottom() - 1)
+        tail.quadTo(tx - 1, body.bottom() + 1, tx + 1, self.height() - 3)
+        tail.quadTo(tx + 3, body.bottom() + 1, tx + 10, body.bottom() - 1)
         tail.closeSubpath()
         path = path.united(tail)
-        for i, a in ((3, 18), (2, 26), (1, 34)):    # soft shadow
-            p.setPen(QPen(QColor(0, 0, 0, a), i * 2))
+        for i, a in ((3, 16), (2, 24), (1, 32)):    # soft shadow
+            p.setPen(QPen(QColor(40, 20, 40, a), i * 2))
             p.drawPath(path.translated(0, 1))
-        p.setPen(QPen(QColor(0, 0, 0, 30), 1))
-        p.setBrush(QColor(255, 255, 255, 250))
+        p.setPen(QPen(QColor(232, 115, 108, 80), 1.2))
+        p.setBrush(QColor(255, 250, 244, 252))      # warm cream, like the clock
         p.drawPath(path)
         p.setFont(self.font_)
-        p.setPen(QColor(31, 35, 40))
+        p.setPen(QColor(47, 37, 53))
         if self.typing:
             n = int(time.monotonic() * 3) % 4
             p.drawText(self._text_rect, Qt.AlignCenter, "•" * max(1, n) + " " * (3 - max(1, n)))
@@ -587,465 +584,8 @@ class ProgressBar(QWidget):
         p.end()
 
 
-class ChatBox(QWidget):
-    """The "Ask anything…" box: a short conversation with Martin above the input.
-    It grows upwards as the conversation gets longer; Martin sits on top of it.
-    Files can be added to a message with 📎, by dropping them on the box, or by pasting
-    (a copied picture or copied files)."""
-
-    submitted = Signal(str, list)      # (text, attached file paths)
-    closed = Signal()
-    setup_requested = Signal()
-
-    WIDTH = 460
-    MAX_LOG = 320
-
-    def __init__(self):
-        super().__init__()
-        _setup_overlay(self, focusable=True)
-        self.setWindowTitle("Ask Martin")
-        self.setAcceptDrops(True)
-        self.history = []
-        self._hist_i = 0
-        self.entries = []            # [(kind, text)]: user / files / martin / tool / note / made
-        self.attachments = []        # files waiting to go with the next message
-        self.paste_folder = os.path.join(tempfile.gettempdir(), "Martin the Cat pasted")
-        self._answer_open = False
-        self.status = ""
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(18, 12, 14, 14)
-        lay.setSpacing(6)
-        top = QHBoxLayout()
-        self.exit_btn = QPushButton("Exit")
-        self.exit_btn.setCursor(Qt.PointingHandCursor)
-        self.exit_btn.setFocusPolicy(Qt.NoFocus)
-        pill = ("QPushButton{color:#cfcfd6;background:transparent;border:1px solid rgba(255,255,255,0.28);"
-                "border-radius:9px;padding:1px 10px;font:12px '%s';}"
-                "QPushButton:hover{background:rgba(255,255,255,0.10);color:white;}" % UI_FONT)
-        self.exit_btn.setStyleSheet(pill)
-        self.exit_btn.clicked.connect(self.close_box)
-        top.addWidget(self.exit_btn)
-        self.setup_btn = QPushButton("Set up AI")
-        self.setup_btn.setCursor(Qt.PointingHandCursor)
-        self.setup_btn.setFocusPolicy(Qt.NoFocus)
-        self.setup_btn.setStyleSheet(pill.replace("#cfcfd6", "#f2c38b").replace("0.28", "0.45"))
-        self.setup_btn.clicked.connect(self.setup_requested.emit)
-        top.addWidget(self.setup_btn)
-        top.addStretch(1)
-        self.brain_label = QLabel("")
-        self.brain_label.setStyleSheet("color:#8e8e96;font:11px '%s';" % UI_FONT)
-        top.addWidget(self.brain_label)
-        lay.addLayout(top)
-        self.log = _ChatLog()
-        self.log.setOpenLinks(False)                  # a widget that follows a file link shows its bytes as text
-        self.log.setOpenExternalLinks(False)
-        self.log.anchorClicked.connect(open_link)
-        self.log.setFrameShape(QFrame.NoFrame)
-        self.log.setFocusPolicy(Qt.NoFocus)
-        self.log.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.log.setStyleSheet(
-            "QTextBrowser{background:transparent;color:#f4f4f6;font:14px '%s';}"
-            "QScrollBar:vertical{background:transparent;width:6px;}"
-            "QScrollBar::handle:vertical{background:rgba(255,255,255,0.25);border-radius:3px;min-height:20px;}"
-            "QScrollBar::add-line,QScrollBar::sub-line{height:0;}" % UI_FONT)
-        self.log.document().setDocumentMargin(2)
-        self.log.setAcceptDrops(False)
-        self.log.hide()
-        lay.addWidget(self.log)
-        self.progress = ProgressBar()
-        lay.addWidget(self.progress)
-        self.chips = QLabel("")
-        self.chips.setWordWrap(True)
-        self.chips.setTextFormat(Qt.RichText)
-        self.chips.setStyleSheet("color:#d9b27c;font:12px '%s';" % UI_FONT)
-        self.chips.linkActivated.connect(self._chip_clicked)
-        self.chips.hide()
-        lay.addWidget(self.chips)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.attach_btn = QPushButton("📎")
-        self.attach_btn.setCursor(Qt.PointingHandCursor)
-        self.attach_btn.setFocusPolicy(Qt.NoFocus)
-        self.attach_btn.setFixedSize(28, 28)
-        self.attach_btn.setToolTip("Add files or pictures (you can also drop them here or paste them)")
-        self.attach_btn.setStyleSheet(
-            "QPushButton{color:#bdbdc6;background:transparent;border:none;font:16px '%s';}"
-            "QPushButton:hover{background:rgba(255,255,255,0.10);border-radius:8px;}" % UI_FONT)
-        self.attach_btn.clicked.connect(self.pick_files)
-        row.addWidget(self.attach_btn)
-        self.edit = QLineEdit()
-        self.edit.setAcceptDrops(False)
-        self.edit.installEventFilter(self)
-        self.edit.setPlaceholderText("Ask anything…")
-        self.edit.setMaxLength(2000)
-        self.edit.setStyleSheet(
-            "QLineEdit{color:#f4f4f6;background:transparent;border:none;font:16px '%s';"
-            "selection-background-color:#6b6b78;}" % UI_FONT)
-        pal = self.edit.palette()
-        pal.setColor(pal.ColorRole.PlaceholderText, QColor(150, 150, 160))
-        self.edit.setPalette(pal)
-        self.edit.returnPressed.connect(self._send)
-        row.addWidget(self.edit, 1)
-        self.send_btn = QPushButton("↵")
-        self.send_btn.setCursor(Qt.PointingHandCursor)
-        self.send_btn.setFocusPolicy(Qt.NoFocus)
-        self.send_btn.setFixedSize(30, 28)
-        self.send_btn.setToolTip("Send (Enter)")
-        self.send_btn.setStyleSheet(
-            "QPushButton{color:#bdbdc6;background:transparent;border:none;font:18px '%s';}"
-            "QPushButton:hover{color:white;}" % UI_FONT)
-        self.send_btn.clicked.connect(self._send)
-        row.addWidget(self.send_btn)
-        lay.addLayout(row)
-        self.base_height = 96
-        self.resize(self.WIDTH, self.base_height)
-
-    # ---- state ------------------------------------------------------------------------
-    def set_ai_state(self, ready, label):
-        self.setup_btn.setVisible(not ready)
-        self.brain_label.setText(label if ready else "")
-
-    def open_box(self):
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self.edit.setFocus()
-
-    def close_box(self):
-        if self.isVisible():
-            self.hide()
-            self.closed.emit()
-
-    # ---- attachments ------------------------------------------------------------------
-    def add_attachments(self, paths):
-        added = 0
-        for p in paths:
-            p = os.path.normpath(p)
-            if os.path.isfile(p) and p not in self.attachments and len(self.attachments) < MAX_ATTACH:
-                self.attachments.append(p)
-                added += 1
-        self._show_chips()
-        return added
-
-    def remove_attachment(self, i):
-        if 0 <= i < len(self.attachments):
-            self.attachments.pop(i)
-        self._show_chips()
-
-    def _chip_clicked(self, link):
-        if link.startswith("remove:"):
-            self.remove_attachment(int(link[7:]))
-
-    def _show_chips(self):
-        chips = []
-        for i, p in enumerate(self.attachments):
-            icon = "🖼️" if p.lower().endswith(IMAGE_EXT) else "📄"
-            chips.append("%s %s <a href='remove:%d' style='color:#8e8e96;text-decoration:none;'>✕</a>" % (
-                icon, html_escape(_short(os.path.basename(p))), i))
-        self.chips.setText("&nbsp;&nbsp;&nbsp;".join(chips))
-        self.chips.setVisible(bool(chips))
-        self.edit.setPlaceholderText("Ask about the file…" if chips else "Ask anything…")
-        self._fit()
-
-    def pick_files(self):
-        start = os.path.dirname(self.attachments[-1]) if self.attachments else os.path.expanduser("~")
-        paths, _ = QFileDialog.getOpenFileNames(self, "Give Martin files", start, ATTACH_FILTER)
-        self.add_attachments(paths)
-        self.open_box()
-
-    def paste(self):
-        """Ctrl+V: a copied picture or copied files are attached; text is pasted as usual."""
-        data = QApplication.clipboard().mimeData()
-        if data is None:
-            return False
-        files = [u.toLocalFile() for u in data.urls() if u.isLocalFile()] if data.hasUrls() else []
-        if files:
-            return self.add_attachments(files) > 0
-        if data.hasImage() and not data.hasText():
-            img = QImage(data.imageData())
-            if img.isNull():
-                return False
-            os.makedirs(self.paste_folder, exist_ok=True)
-            path = os.path.join(self.paste_folder, "pasted %s-%03d.png" % (time.strftime("%Y-%m-%d %H%M%S"),
-                                                                          int(time.time() * 1000) % 1000))
-            if img.save(path):
-                return self.add_attachments([path]) > 0
-        return False
-
-    def eventFilter(self, obj, e):
-        if obj is self.edit and e.type() == QEvent.KeyPress and e.matches(QKeySequence.Paste) and self.paste():
-            return True
-        return super().eventFilter(obj, e)
-
-    @staticmethod
-    def _dropped(e):
-        data = e.mimeData()
-        return [u.toLocalFile() for u in data.urls() if u.isLocalFile() and os.path.isfile(u.toLocalFile())] \
-            if data.hasUrls() else []
-
-    def dragEnterEvent(self, e):
-        if self._dropped(e):
-            e.acceptProposedAction()
-
-    def dragMoveEvent(self, e):
-        if self._dropped(e):
-            e.acceptProposedAction()
-
-    def dropEvent(self, e):
-        if self.add_attachments(self._dropped(e)):
-            e.acceptProposedAction()
-            self.open_box()
-
-    # ---- the conversation -------------------------------------------------------------
-    def add_user(self, text, attachments=()):
-        self._answer_open = False
-        if text:
-            self.entries.append(("user", text))
-        if attachments:
-            self.entries.append(("files", "\n".join(attachments)))
-        self._render()
-
-    def set_progress(self, value, label=""):
-        """The progress bar under the conversation (while Martin paints). None hides it."""
-        if value is None:
-            if self.progress.isVisible():
-                self.progress.hide()
-                self._fit()
-            return
-        if not self.progress.isVisible():
-            self.progress.reset()
-            self.progress.show()
-            self._fit()
-        if self.status:
-            self.status = ""             # the bar says what's going on
-            self._render()
-        self.progress.set(value, label)
-
-    def add_picture(self, path, caption=""):
-        """A picture Martin painted, shown in the conversation."""
-        self.entries.append(("picture", path + "\n" + caption))
-        self._render()
-
-    def add_made(self, path):
-        """A file Martin made or changed: a link that opens it."""
-        self.entries.append(("made", path))
-        self._render()
-
-    def add_note(self, text):
-        self.entries.append(("note", text))
-        self._render()
-
-    def add_tool(self, text):
-        self.status = ""
-        if self._answer_open and self.entries and self.entries[-1][0] == "martin" and not self.entries[-1][1]:
-            self.entries.pop()
-        self.entries.append(("tool", text))
-        self._answer_open = False
-        self._render()
-
-    def start_answer(self):
-        self.status = "…"
-        self._answer_open = False
-        self._render()
-
-    def set_status(self, text):
-        self.status = text
-        self._render()
-
-    def set_answer(self, text, final=False):
-        """Shows Martin's answer so far (it streams in)."""
-        if not self._answer_open and not final and self.entries and self.entries[-1] == ("martin", text):
-            return              # already shown in full
-        if not self._answer_open:
-            self.entries.append(("martin", ""))
-            self._answer_open = True
-        self.entries[-1] = ("martin", text)
-        if final:
-            self._answer_open = False
-            self.status = ""
-            if not text.strip():
-                self.entries.pop()
-        elif text:
-            self.status = ""
-        self._render()
-
-    def add_answer(self, text):
-        self._answer_open = False
-        self.status = ""
-        self.entries.append(("martin", text))
-        self._render()
-
-    def _render(self):
-        self.entries = self.entries[-40:]
-        parts = []
-        for kind, text in self.entries:
-            body = _linkify(text)
-            if kind == "user":
-                parts.append("<p style='margin:6px 0 2px 0;color:#9aa0a8;'>%s</p>" % body)
-            elif kind == "tool":
-                parts.append("<p style='margin:1px 0;color:#d9b27c;font-size:12px;'>🐾 %s…</p>" % body)
-            elif kind == "note":
-                parts.append("<p style='margin:2px 0;color:#8e8e96;font-size:12px;font-style:italic;'>%s</p>" % body)
-            elif kind == "files":
-                parts.append("<p style='margin:1px 0 2px 0;color:#9aa0a8;font-size:12px;'>%s</p>" % "<br>".join(
-                    _file_html(p, thumb=self.log.thumb) for p in text.split("\n")))
-            elif kind == "picture":
-                path, _, caption = text.partition("\n")
-                pic = self.log.picture(path, 400, 280)
-                url = QUrl.fromLocalFile(path).toString()
-                folder = reveal_link(path)
-                img = ("<a href='%s'><img src='%s' width='%d' height='%d'></a><br>" % (url, pic[0], pic[1], pic[2])
-                       if pic else "🖼️ ")
-                parts.append("<p style='margin:5px 0 3px 0;'>%s<span style='color:#8e8e96;font-size:11px;'>%s"
-                             "<a style='color:#8ab4f8;' href='%s'>Open</a> · <a style='color:#8ab4f8;' "
-                             "href='%s'>Show in folder</a></span></p>" % (
-                                 img, (html_escape(caption) + " · ") if caption else "", url, folder))
-            elif kind == "made":
-                folder = reveal_link(text)
-                parts.append("<p style='margin:2px 0;font-size:13px;'>%s &nbsp;<a style='color:#8e8e96;"
-                             "font-size:11px;' href='%s'>show in folder</a></p>" % (_file_html(text, True), folder))
-            elif text:
-                parts.append("<p style='margin:2px 0 4px 0;color:#f4f4f6;'>%s</p>" % body)
-        if self.status:
-            parts.append("<p style='margin:2px 0;color:#8e8e96;font-size:12px;'>%s</p>" % html_escape(self.status))
-        self.log.setHtml("".join(parts))
-        self.log.setVisible(bool(parts))
-        self._fit()
-        sb = self.log.verticalScrollBar()
-        sb.setValue(sb.maximum())
-
-    def _fit(self):
-        """Grows the box upwards to fit the conversation (up to MAX_LOG)."""
-        if not self.log.isVisible():
-            want = self.base_height
-        else:
-            self.log.document().setTextWidth(self.log.viewport().width() or (self.WIDTH - 40))
-            want = self.base_height + 6 + min(self.MAX_LOG, int(self.log.document().size().height()) + 4)
-        if self.chips.isVisible():
-            want += self.chips.sizeHint().height() + 6
-        if self.progress.isVisible():
-            want += ProgressBar.HEIGHT + 6
-        if want != self.height():
-            bottom = self.y() + self.height()
-            self.setFixedHeight(want)
-            self.move(self.x(), bottom - want)
-
-    # ---- typing ---------------------------------------------------------------------
-    def _send(self):
-        text = self.edit.text().strip()
-        files = [p for p in self.attachments if os.path.isfile(p)]
-        if not text and not files:
-            return
-        if text:
-            self.history = (self.history + [text])[-20:]
-            self._hist_i = len(self.history)
-        self.edit.clear()
-        self.attachments = []
-        self._show_chips()
-        self.submitted.emit(text, files)
-
-    def keyPressEvent(self, e):
-        if e.key() == Qt.Key_Escape:
-            self.close_box()
-            return
-        if e.key() in (Qt.Key_Up, Qt.Key_Down) and self.history:
-            self._hist_i = max(0, min(len(self.history), self._hist_i + (-1 if e.key() == Qt.Key_Up else 1)))
-            self.edit.setText(self.history[self._hist_i] if self._hist_i < len(self.history) else "")
-            return
-        super().keyPressEvent(e)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
-        g = QLinearGradient(r.topLeft(), r.bottomRight())
-        g.setColorAt(0.0, QColor(58, 58, 66, 246))
-        g.setColorAt(0.45, QColor(30, 30, 36, 246))
-        g.setColorAt(1.0, QColor(22, 22, 27, 246))
-        p.setPen(QPen(QColor(255, 255, 255, 34), 1))
-        p.setBrush(g)
-        p.drawRoundedRect(r, 22, 22)
-        shine = QLinearGradient(r.topLeft(), QPointF(r.left(), r.top() + 30))
-        shine.setColorAt(0, QColor(255, 255, 255, 22))
-        shine.setColorAt(1, QColor(255, 255, 255, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(shine)
-        p.drawRoundedRect(r.adjusted(1, 1, -1, -r.height() + 30), 21, 21)
-        p.end()
-
-
 def html_escape(text):
     return (str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-
-
-def _short(name, n=34):
-    return name if len(name) <= n else name[:n - 12] + "…" + name[-11:]
-
-
-def _file_html(path, bold=False, thumb=None):
-    """A file in the chat: a small preview for pictures, else an icon; the name opens it."""
-    url = QUrl.fromLocalFile(path).toString()
-    name = html_escape(_short(os.path.basename(path), 46))
-    small = thumb(path) if thumb is not None and path.lower().endswith(IMAGE_EXT) else None
-    if small is not None:
-        return "<a href='%s'><img src='%s' height='%d'></a>" % (url, small[0], small[1])
-    style = "color:#8ab4f8;" + ("font-weight:600;" if bold else "")
-    return "📄 <a style='%s' href='%s'>%s</a>" % (style, url, name)
-
-
-class _ChatLog(QTextBrowser):
-    """The chat's text. Picture previews are made once and kept (the log is redrawn often
-    while an answer streams in, and photos can be big)."""
-    THUMB_HEIGHT = 72
-
-    def __init__(self):
-        super().__init__()
-        self._thumbs = {}            # path -> (url, height, QImage) or None
-
-    def thumb(self, path):
-        """-> (url, height) of a small preview of a picture file, or None."""
-        if path not in self._thumbs:
-            img = QImage(path)
-            if img.isNull():
-                self._thumbs[path] = None
-            else:
-                h = min(self.THUMB_HEIGHT, img.height())
-                small = img.scaledToHeight(min(img.height(), h * 2), Qt.SmoothTransformation)   # sharp on HiDPI
-                self._thumbs[path] = ("thumb:%d" % len(self._thumbs), h, small)
-        t = self._thumbs[path]
-        return (t[0], t[1]) if t else None
-
-    def picture(self, path, max_w, max_h):
-        """-> (url, width, height) of a picture scaled to fit max_w x max_h (kept for redraws), or None."""
-        key = ("picture", path, max_w, max_h)
-        if key not in self._thumbs:
-            img = QImage(path)
-            if img.isNull():
-                self._thumbs[key] = None
-            else:
-                k = min(max_w / img.width(), max_h / img.height(), 1.0)
-                w, h = max(1, int(img.width() * k)), max(1, int(img.height() * k))
-                small = img if k >= 1.0 else img.scaled(min(img.width(), w * 2), min(img.height(), h * 2),
-                                                        Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                self._thumbs[key] = ("picture:%d" % len(self._thumbs), h, small, w)
-        t = self._thumbs[key]
-        return (t[0], t[3], t[1]) if t else None
-
-    def loadResource(self, kind, url):
-        for t in self._thumbs.values():
-            if t and url.toString() == t[0]:
-                return t[2]
-        return super().loadResource(kind, url)
-
-
-def _linkify(text):
-    """Escapes text for the chat log, turning web addresses and **bold** into HTML."""
-    out = html_escape(text)
-    out = re.sub(r"(https?://[^\s<>()]+[^\s<>().,;:!?'\"])",
-                 r"<a style='color:#8ab4f8;' href='\1'>\1</a>", out)
-    out = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", out)
-    return out.replace("\n", "<br>")
 
 
 class TimerClock(QWidget):

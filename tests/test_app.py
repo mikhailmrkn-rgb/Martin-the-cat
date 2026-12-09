@@ -2,6 +2,7 @@
 import pytest
 
 pytest.importorskip("PySide6.QtWidgets")
+from martin.chatbox import RoundedPicture  # noqa: E402
 
 
 @pytest.fixture
@@ -114,7 +115,7 @@ def test_ai_answers_stream_into_the_chat(app):
     assert a.chat.entries[-1] == ("martin", "Snow tomor")
     a._ai_event("done", "Snow tomorrow, -3°C. Wear a scarf! https://wttr.in/Moscow")
     assert a.chat.entries[-2][0] == "tool" and a.chat.entries[-1][1].startswith("Snow tomorrow")
-    assert "<a " in a.chat.log.toHtml()
+    assert "<a " in chat_rows(a, "martin")[-1].html()
     a.chat.close_box()
     a._ai_event("done", "Reminder: tea!")      # chat closed: Martin says it
     assert a.bubble.text == "Reminder: tea!"
@@ -244,10 +245,11 @@ def test_files_can_be_added_to_a_message(app, tmp_path):
     a.on_message("what's this?", [str(pic)])      # no AI yet: offers the setup instead
     assert a.chat.entries[-3] == ("user", "what's this?") and a.chat.entries[-2] == ("files", str(pic))
     assert "brain" in a.chat.entries[-1][1]
-    assert "<img" in a.chat.log.toHtml()
+    (files,) = chat_rows(a, "files")                       # your attachment shows as a card with a thumbnail
+    assert files.paths == [str(pic)] and files.findChildren(RoundedPicture)
     a.chat.add_made(str(doc))
-    html = a.chat.log.toHtml()
-    assert "homework.txt" in html and "show in folder" in html
+    made = chat_rows(a, "made")[-1].html()
+    assert "homework.txt" in made and "Show in folder" in made
 
 
 def test_martin_writes_pdfs(app, tmp_path):
@@ -345,6 +347,11 @@ def test_quick_way_when_turned_off(app, monkeypatch):
 
 
 # ---- drawing --------------------------------------------------------------------------------------------
+def chat_rows(a, kind):
+    """The widgets the chat shows for one kind of message."""
+    return [w for w in a.chat.view.widgets() if w.kind == kind]
+
+
 def _drawing_app(a, monkeypatch, tmp_path, fake):
     """The app with a (fake) drawing engine installed."""
     import types
@@ -396,8 +403,8 @@ def test_the_chat_shows_a_progress_bar_and_the_picture(app, monkeypatch, tmp_pat
         assert any(l.startswith("Painting") for l in labels) and any("RTX 3060" in l for l in labels)
         _pump(a, lambda: a.chat.entries[-1] == ("martin", "Here you go! 🎨"))
         assert a.chat.entries[-1] == ("martin", "Here you go! 🎨") and not a.chat.progress.isVisible()
-        html = a.chat.log.toHtml()
-        assert "<img" in html and "Show in folder" in html
+        (card,) = chat_rows(a, "picture")
+        assert card.findChildren(RoundedPicture) and "Show in folder" in card.html() and "RTX 3060" in card.html()
         body = fake.submitted()[0]
         assert body["prompt"] == "a red apple on a table" and body["sample_params"]["sample_steps"] == 1
     finally:

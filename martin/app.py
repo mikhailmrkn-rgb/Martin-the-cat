@@ -28,7 +28,9 @@ from .keyboard import PawKeyboard, PawStamp
 from .show import Show
 from .sim import Area, CatSim, Platform, compute_platforms, floor_for
 from .toy import Play, ToySim
-from .widgets import CatWindow, ChatBox, SpeechBubble, TimerClock, ToyWindow
+from . import theme
+from .chatbox import ChatBox
+from .widgets import CatWindow, SpeechBubble, TimerClock, ToyWindow
 
 log = logging.getLogger("martin")
 
@@ -270,6 +272,7 @@ class MartinTheCatApp(QObject):
         self.cat = CatWindow(self.sim, sdir)
         self.bubble = SpeechBubble()
         self.chat = ChatBox()
+        self.chat.set_identity(self.config["cat_name"], self.avatar)
         self.chat.paste_folder = local_dir("pasted")
         _clean_old(self.chat.paste_folder, days=7)
         self.clock = TimerClock()
@@ -307,6 +310,7 @@ class MartinTheCatApp(QObject):
         self.chat.submitted.connect(self.on_message)
         self.chat.closed.connect(self._chat_closed)
         self.chat.setup_requested.connect(self.open_ai_setup)
+        self.chat.reset_requested.connect(self.assistant.reset)
         self.toy_win.grabbed.connect(self._toy_grabbed)
         self.toy_win.dragged.connect(self._toy_dragged)
         self.toy_win.released.connect(self._toy_released)
@@ -1240,14 +1244,14 @@ class MartinTheCatApp(QObject):
         """(Re)builds the tray menu. It is also rebuilt each time it opens, so it's never stale."""
         menu = getattr(self, "_tray_menu", None)
         if menu is None:
-            menu = self._tray_menu = QMenu()
+            menu = self._tray_menu = theme.round_menu(QMenu())
             menu.aboutToShow.connect(self._make_menu)
             self.tray.setContextMenu(menu)
         menu.clear()
         self._menu_actions(menu)
 
     def show_menu(self, pos):
-        menu = QMenu()
+        menu = theme.round_menu(QMenu())
         self._menu_actions(menu)
         menu.exec(pos)
 
@@ -1266,6 +1270,7 @@ class MartinTheCatApp(QObject):
                 self._place_clock()
             winapi.set_autostart(self.config["start_with_windows"])
             self.assistant.reset()
+            self.chat.set_identity(self.config["cat_name"], self.avatar)
             self._make_menu()
 
     def quit(self):
@@ -1314,6 +1319,7 @@ def main(argv=None):
     QGuiApplication.setApplicationName(APP_NAME)
     qapp = QApplication(argv)
     qapp.setQuitOnLastWindowClosed(False)
+    theme.apply(qapp)
     if not selftest and _already_running():
         return 0
     server = QLocalServer()
