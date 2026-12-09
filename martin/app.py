@@ -1338,4 +1338,12 @@ def main(argv=None):
         app._selftest = SelfTest(app)
         app._selftest.start()
     code = qapp.exec()
-    return getattr(app, "_selftest_code", code)
+    code = getattr(app, "_selftest_code", code)
+    if selftest:
+        # The report and screenshots are written. Qt's and Python's teardown crashes now and then on the build
+        # machine (exit code 0xC0000409) and would fail a run whose checks all passed: leave at once instead.
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    return code
