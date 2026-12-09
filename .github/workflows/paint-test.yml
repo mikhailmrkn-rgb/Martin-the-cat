@@ -43,4 +43,4 @@ jobs:
           path: |
             ai-selftest-report.txt
             ai-selftest-files/
-            C:\martin-ai\image-server.log
+            C:/martin-ai/image-server.log
