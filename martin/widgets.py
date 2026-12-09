@@ -16,6 +16,8 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QImage, QKeySequence, QL
 from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                                QTextBrowser, QVBoxLayout, QWidget)
 
+from .links import open_link, reveal_link
+
 UI_FONT = "Segoe UI"
 
 
@@ -635,7 +637,9 @@ class ChatBox(QWidget):
         top.addWidget(self.brain_label)
         lay.addLayout(top)
         self.log = _ChatLog()
-        self.log.setOpenExternalLinks(True)
+        self.log.setOpenLinks(False)                  # a widget that follows a file link shows its bytes as text
+        self.log.setOpenExternalLinks(False)
+        self.log.anchorClicked.connect(open_link)
         self.log.setFrameShape(QFrame.NoFrame)
         self.log.setFocusPolicy(Qt.NoFocus)
         self.log.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -890,7 +894,7 @@ class ChatBox(QWidget):
                 path, _, caption = text.partition("\n")
                 pic = self.log.picture(path, 400, 280)
                 url = QUrl.fromLocalFile(path).toString()
-                folder = QUrl.fromLocalFile(os.path.dirname(path)).toString()
+                folder = reveal_link(path)
                 img = ("<a href='%s'><img src='%s' width='%d' height='%d'></a><br>" % (url, pic[0], pic[1], pic[2])
                        if pic else "🖼️ ")
                 parts.append("<p style='margin:5px 0 3px 0;'>%s<span style='color:#8e8e96;font-size:11px;'>%s"
@@ -898,7 +902,7 @@ class ChatBox(QWidget):
                              "href='%s'>Show in folder</a></span></p>" % (
                                  img, (html_escape(caption) + " · ") if caption else "", url, folder))
             elif kind == "made":
-                folder = QUrl.fromLocalFile(os.path.dirname(text)).toString()
+                folder = reveal_link(text)
                 parts.append("<p style='margin:2px 0;font-size:13px;'>%s &nbsp;<a style='color:#8e8e96;"
                              "font-size:11px;' href='%s'>show in folder</a></p>" % (_file_html(text, True), folder))
             elif text:
