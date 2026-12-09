@@ -406,31 +406,114 @@ def test_picture_reader_is_found_and_falls_back(aidir, monkeypatch):
 
 
 # ---- the big model and the engine updating itself -----------------------------------------------
-def test_the_big_model_is_listed_last_and_looks_right():
+# What the Qwen4 repository really holds (read by the CI): each quality in its own folder, in two parts.
+QWEN4_FILES = [
+    "BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf", "BF16/Qwen4-35B-A3B-BF16-00002-of-00003.gguf",
+    "BF16/Qwen4-35B-A3B-BF16-00003-of-00003.gguf", "MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf",
+    "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+    "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+    "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+    "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+    "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+    "mmproj-BF16.gguf", "mmproj-F16.gguf", "mmproj-F32.gguf"]
+
+
+def test_the_big_models_are_listed_last_and_look_right():
     keys = list(models.MODELS)
-    big = models.MODELS["qwen4-35b-a3b"]
-    assert keys[-1] == "qwen4-35b-a3b" and keys[0] == models.DEFAULT_MODEL
-    assert big["ram_gb"] >= 24 and big["arch"] == "qwen4exp" and big["ngl"] is None and big["load_timeout"] > 600
-    assert models.quant_for("qwen4-35b-a3b") == "Q4_K_M" and models.quant_for("qwen3.5-4b") == "Q4_K_M"
-    assert models.sampling_for("qwen4-35b-a3b") == models.SAMPLING
+    assert keys[-1] == "qwen4-35b-a3b" and keys[-2] == "qwen4-35b-a3b-3bit" and keys[0] == models.DEFAULT_MODEL
+    for key in keys[-2:]:
+        big = models.MODELS[key]
+        assert big["ram_gb"] >= 32 and big["arch"] == "qwen4exp" and big["ngl"] is None and big["load_timeout"] > 600
+        assert big["quant"].lower() in big["file"].lower() and models.sampling_for(key) == models.SAMPLING
+    assert models.MODELS["qwen4-35b-a3b-3bit"]["size_gb"] < models.MODELS["qwen4-35b-a3b"]["size_gb"]
+    assert models.quant_for("qwen3.5-4b") == "Q4_K_M"
 
 
-def test_the_big_model_file_is_found_whole_and_never_in_parts():
+def test_part_names_follow_the_first_part():
+    assert models.part_names("qwen4-35b-a3b") == ["UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+                                                  "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"]
+    assert models.part_names("qwen3.5-4b") == ["Qwen3.5-4B-Q4_K_M.gguf"]
+    assert models.part_names("x-00001-of-00003.gguf") == ["x-00001-of-00003.gguf", "x-00002-of-00003.gguf",
+                                                           "x-00003-of-00003.gguf"]
+
+
+def test_the_big_model_files_are_found_in_the_real_repo_layout():
     key = "qwen4-35b-a3b"
-    assert download.pick_model_file(["Qwen4-35B-A3B-UD-Q4_K_M.gguf", "mmproj-F16.gguf"], key) == \
-        "Qwen4-35B-A3B-UD-Q4_K_M.gguf"
-    assert download.pick_model_file(["Qwen4-35B-A3B-Q8_0.gguf", "Qwen4-35B-A3B-Q4_K_M-x.gguf"], key) == \
-        "Qwen4-35B-A3B-Q4_K_M-x.gguf"
-    assert download.pick_model_file(["BF16/Qwen4-35B-A3B-Q4_K_M.gguf", "mmproj-F16.gguf"], key) is None
-    parts = ["Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
-             "mmproj-F16.gguf"]
-    assert download.pick_model_file(parts, key) is None
-    with pytest.raises(IOError):
-        download.resolve_model_url(key, parts)
-    # a repo that can't be listed still gives the expected name, and the small models are unaffected
-    assert download.resolve_model_url(key, []).endswith("/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/"
-                                                       "Qwen4-35B-A3B-UD-Q4_K_M.gguf")
+    urls = download.resolve_model_urls(key, QWEN4_FILES)
+    base = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-"
+    assert urls == [base + "00001-of-00002.gguf", base + "00002-of-00002.gguf"]
+    assert download.resolve_model_url(key, QWEN4_FILES) == urls[0]
+    small = download.resolve_model_urls("qwen4-35b-a3b-3bit", QWEN4_FILES)
+    assert len(small) == 2 and all("UD-IQ3_XXS" in u for u in small)
+    assert download.resolve_mmproj_url(key, QWEN4_FILES).endswith("/mmproj-F16.gguf")
+    # the expected name is gone from the repo: the first part of the same quality is found instead
+    renamed = [f.replace("Qwen4-35B-A3B-UD", "Qwen4-35B-A3B-v2-UD") for f in QWEN4_FILES]
+    assert download.pick_model_file(renamed, key) == "UD-Q4_K_M/Qwen4-35B-A3B-v2-UD-Q4_K_M-00001-of-00002.gguf"
+    # a repo that can't be listed still gives the expected names
+    assert [u.rsplit("/", 1)[-1] for u in download.resolve_model_urls(key, [])] == \
+        [n.rsplit("/", 1)[-1] for n in models.part_names(key)]
+    # a missing part, or a quality that is no longer there, is said plainly
+    with pytest.raises(IOError, match="missing"):
+        download.resolve_model_urls(key, [f for f in QWEN4_FILES if "UD-Q4_K_M-00002" not in f])
+    with pytest.raises(IOError, match="any more"):
+        download.resolve_model_urls(key, [f for f in QWEN4_FILES if "UD-Q4_K_M" not in f])
+    # small models: whole files only; a repo that only has parts is refused, not half-downloaded
     assert download.resolve_model_url("qwen3.5-4b", ["Qwen3.5-4B-Q4_K_M.gguf"]).endswith("/Qwen3.5-4B-Q4_K_M.gguf")
+    with pytest.raises(IOError, match="split"):
+        download.resolve_model_urls("qwen3.5-4b", ["Qwen3.5-4B-Q4_K_M-00001-of-00002.gguf",
+                                                   "Qwen3.5-4B-Q4_K_M-00002-of-00002.gguf"])
+
+
+def _fake_fetch(monkeypatch, fetched, fail_on=None):
+    def fake(url, dest, progress=None, cancel=None):
+        if fail_on and fail_on in url:
+            raise OSError("connection lost")
+        fetched.append(os.path.basename(dest))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(b"GGUF")
+            f.truncate(150_000_000)               # (sparse: no real disk is used)
+        if progress:
+            progress(100, 200)
+            progress(200, 200)
+        return dest
+    monkeypatch.setattr(download, "fetch", fake)
+    monkeypatch.setattr(download, "repo_files", lambda repo: QWEN4_FILES)
+
+
+def test_a_split_model_is_downloaded_part_by_part_and_resumed(aidir, monkeypatch):
+    key = "qwen4-35b-a3b"
+    fetched, seen = [], []
+    _fake_fetch(monkeypatch, fetched, fail_on="00002-of")
+    with pytest.raises(OSError):                                # the connection drops during the second part
+        download.install_model(key, lambda d, t: seen.append((d, t)))
+    assert fetched == ["Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"] and not models.model_installed(key)
+    assert os.path.isfile(models.model_path(key))
+    fetched.clear()
+    _fake_fetch(monkeypatch, fetched)
+    seen.clear()
+    assert download.install_model(key, lambda d, t: seen.append((d, t))) == models.model_path(key)
+    assert fetched == ["Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"]       # the finished part isn't fetched again
+    assert models.model_installed(key) and models.ready(key)
+    assert all(d <= t for d, t in seen) and seen == sorted(seen)            # one steady bar over both parts
+    assert os.path.dirname(models.part_paths(key)[0]) == os.path.dirname(models.part_paths(key)[1])
+    fetched.clear()
+    download.install_model(key)
+    assert fetched == []                                                    # nothing left to do
+
+
+def test_a_split_model_is_not_ready_with_a_part_missing(aidir):
+    key = "qwen4-35b-a3b-3bit"
+    for path in models.part_paths(key):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"GGUF")
+            f.truncate(150_000_000)
+    assert models.model_installed(key)
+    os.remove(models.part_paths(key)[1])
+    assert not models.model_installed(key) and not models.ready(key)
+    assert not models.model_installed("qwen4-35b-a3b")                    # the other quality shares nothing
 
 
 def _launch(monkeypatch, aidir, key, gpu, vision=False):
@@ -462,6 +545,7 @@ def test_each_model_starts_with_its_own_arguments(aidir, monkeypatch):
     small = _launch(monkeypatch, aidir, "qwen3.5-4b", True)
     assert small[small.index("-ngl") + 1] == "99" and "--reasoning" not in small and "--fit-target" not in small
     big = _launch(monkeypatch, aidir, "qwen4-35b-a3b", True)
+    assert big[big.index("-m") + 1].endswith("00001-of-00002.gguf")     # llama.cpp finds the second part itself
     assert "-ngl" not in big                                  # llama.cpp fits it to the memory by itself
     assert big[big.index("--reasoning") + 1] == "off" and big[big.index("--fit-target") + 1] == "2048"
     cpu = _launch(monkeypatch, aidir, "qwen4-35b-a3b", False)

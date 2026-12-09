@@ -85,31 +85,45 @@ def _url(repo, name):
     return "https://huggingface.co/%s/resolve/main/%s" % (repo, urllib.parse.quote(name))
 
 
-SPLIT = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.I)       # a model cut into parts: only one part would be fetched
+SPLIT = models.SPLIT
 
 
 def pick_model_file(files, key):
-    """The model file to download: the expected name, else a whole (not split) GGUF of the model's quant.
-    None if the repo only has split files."""
+    """The model file to download (for a split model, its first part): the expected name, else the whole
+    (or first-part) GGUF of the model's quant. None if there is none that fits."""
     m = models.MODELS[key]
-    quant = models.quant_for(key).lower()
-    top = [f for f in files if f.lower().endswith(".gguf") and "/" not in f and "mmproj" not in f.lower()
-           and not SPLIT.search(f)]
-    if m["file"] in top:
+    if m["file"] in files:
         return m["file"]
-    found = sorted((f for f in top if quant in f.lower()), key=len)
-    return found[0] if found else None
+    quant = models.quant_for(key).lower()
+    want_split = bool(SPLIT.search(m["file"]))
+    top = [f for f in files if f.lower().endswith(".gguf") and f.count("/") <= (1 if want_split else 0)
+           and "mmproj" not in f.lower() and quant in f.lower()
+           and (bool(re.search(r"-00001-of-\d{5}\.gguf$", f, re.I)) if want_split else not SPLIT.search(f))]
+    return sorted(top, key=len)[0] if top else None
 
 
-def resolve_model_url(key, files=None):
-    """URL of the model file. Looks the exact file name up in the Hugging Face
-    repo (so a renamed file still works); falls back to the expected name."""
+def resolve_model_urls(key, files=None):
+    """URLs of the model's files, one per part, looked up in the Hugging Face repo (so a renamed file still
+    works); falls back to the expected names when the repo can't be listed."""
     m = models.MODELS[key]
     files = repo_files(m["repo"]) if files is None else files
     name = pick_model_file(files, key)
-    if name is None and any(SPLIT.search(f) for f in files):
-        raise IOError("%s is split into parts in its repository, which Martin can't download yet" % m["label"])
-    return _url(m["repo"], name or m["file"])
+    if name is None:
+        if files and any(SPLIT.search(f) for f in files) and not SPLIT.search(m["file"]):
+            raise IOError("%s is split into parts in its repository, which Martin can't download yet" % m["label"])
+        if files:
+            raise IOError("%s isn't in its repository (%s) any more" % (m["label"], m["file"]))
+        name = m["file"]
+    parts = models.part_names(name)
+    missing = [p for p in parts if files and p not in files]
+    if missing:
+        raise IOError("part of %s is missing from its repository: %s" % (m["label"], missing[0]))
+    return [_url(m["repo"], p) for p in parts]
+
+
+def resolve_model_url(key, files=None):
+    """URL of the model file (the first part, for a split model)."""
+    return resolve_model_urls(key, files)[0]
 
 
 def pick_mmproj(files):
@@ -129,15 +143,30 @@ def resolve_mmproj_url(key, files=None):
 
 
 def install_model(key, progress=None, cancel=None):
-    dest = models.model_path(key)
+    """Downloads the model: one file, or every part of a split model (the finished ones are kept, so an
+    interrupted download carries on where it stopped)."""
     if models.model_installed(key):
-        return dest
-    fetch(resolve_model_url(key), dest, progress, cancel)
-    with open(dest, "rb") as f:
-        if f.read(4) != b"GGUF":
-            os.remove(dest)
-            raise IOError("the downloaded file isn't a model - try again")
-    return dest
+        return models.model_path(key)
+    urls = resolve_model_urls(key)
+    names = models.part_names(urllib.parse.unquote(urls[0].rsplit("/resolve/main/", 1)[-1]))
+    dests = [models._local(n) for n in names]
+    grand = models.MODELS[key]["size_gb"] * 1e9
+    done_before = 0
+    for url, dest in zip(urls, dests):
+        if os.path.isfile(dest) and os.path.getsize(dest) >= 100_000_000:
+            done_before += os.path.getsize(dest)
+            continue
+
+        def part_progress(done, total, base=done_before):
+            if progress:
+                progress(base + done, max(grand, base + total) if len(urls) > 1 else total)
+        fetch(url, dest, part_progress, cancel)
+        with open(dest, "rb") as f:
+            if f.read(4) != b"GGUF":
+                os.remove(dest)
+                raise IOError("the downloaded file isn't a model - try again")
+        done_before += os.path.getsize(dest)
+    return models.model_path(key)
 
 
 def install_mmproj(key, progress=None, cancel=None):

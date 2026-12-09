@@ -6,6 +6,7 @@ are downloaded once, on first use - the .exe stays small.
 """
 
 import os
+import re
 import sys
 
 # llama.cpp build used to run the model (Windows x64 zips from its GitHub releases).
@@ -37,24 +38,39 @@ MODELS = {
         "about": "For older or low-memory PCs. Faster, but makes more mistakes.",
         "mmproj_gb": 0.7,
     },
-    # Qwen4 35B-A3B: a mixture of experts. 35 billion parameters in all, but only 3 billion work on each
-    # word, so it is quick for its size, yet the whole file has to fit in memory (about 21 GB at 4 bits).
-    # llama.cpp fits it to the PC by itself (the layers that don't fit in the graphics card's memory
-    # stay in RAM), so no -ngl is given. The repo and file names are looked up in the repository.
+    # Qwen4 35B-A3B: a mixture of experts. 35 billion parameters is the name, but the whole thing is huge
+    # (about 35 GB at 4 bits, in two files that llama.cpp reads as one) and only 3 billion work on each word,
+    # so it is quick for its size, but the file has to fit in memory. llama.cpp fits it to the PC by itself
+    # (what doesn't fit in the graphics card's memory stays in RAM), so no -ngl is given. The file names
+    # were read from the repository itself (the CI lists them): each quality has its own folder.
     "qwen4-35b-a3b": {
         "label": "Qwen4 35B-A3B - the biggest brain",
         "repo": "unsloth/Qwen4-35B-A3B-GGUF",
-        "file": "Qwen4-35B-A3B-UD-Q4_K_M.gguf",
-        "quant": "Q4_K_M",
+        "file": "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",     # the first of its parts
+        "quant": "UD-Q4_K_M",
         "arch": "qwen4exp",                 # what llama.cpp calls it: the file must say this to be loadable
-        "size_gb": 21.5,
-        "ram_gb": 24,
-        "about": "Far smarter than the small ones, and only 3 billion of its 35 billion parameters work at a "
-                 "time. A huge download for a PC with 24 GB of memory or more.",
+        "size_gb": 35.2,
+        "ram_gb": 40,
+        "about": "Far smarter than the small ones, and only 3 billion of its parameters work at a time. An "
+                 "enormous download, for a PC with 40 GB of memory or more.",
         "mmproj_gb": 0.9,
         "ngl": None,                        # no -ngl: llama.cpp fits the model to the memory it finds
         "args": ["--reasoning", "off", "--fit-target", "2048"],   # no thinking (slow); keep 2 GB of video memory
-        "load_timeout": 900,                # reading 21 GB from a hard disk takes minutes
+        "load_timeout": 1200,               # reading 35 GB from a hard disk takes minutes
+    },
+    "qwen4-35b-a3b-3bit": {
+        "label": "Qwen4 35B-A3B - squeezed",
+        "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+        "file": "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+        "quant": "UD-IQ3_XXS",
+        "arch": "qwen4exp",
+        "size_gb": 28.7,
+        "ram_gb": 32,
+        "about": "The same brain squeezed to 3 bits: a bit less exact, and a PC with 32 GB of memory is enough.",
+        "mmproj_gb": 0.9,
+        "ngl": None,
+        "args": ["--reasoning", "off", "--fit-target", "2048"],
+        "load_timeout": 1200,
     },
     "qwen3.5-9b": {
         "label": "Qwen3.5 9B - smartest",
@@ -66,7 +82,8 @@ MODELS = {
         "mmproj_gb": 0.9,
     },
 }
-MODELS["qwen4-35b-a3b"] = MODELS.pop("qwen4-35b-a3b")      # (listed last: it's the heaviest)
+for _key in ("qwen4-35b-a3b-3bit", "qwen4-35b-a3b"):       # (listed last: they are the heaviest)
+    MODELS[_key] = MODELS.pop(_key)
 DEFAULT_MODEL = "qwen3.5-4b"
 QUANT = "Q4_K_M"
 # Qwen3.5 models can see pictures: that needs the model's "mmproj" file (its eyes), a
@@ -104,8 +121,31 @@ def ai_dir():
     return path
 
 
+SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.I)      # a model cut into parts: ...-00001-of-00002.gguf
+
+
+def part_names(key_or_file):
+    """Names (in the repository) of every file of a model: one, or all the parts of a split model.
+    llama.cpp opens the first part and finds the others beside it by their names."""
+    name = MODELS[key_or_file]["file"] if key_or_file in MODELS else key_or_file
+    m = SPLIT.search(name)
+    if not m:
+        return [name]
+    n = int(m.group(2))
+    return ["%s-%05d-of-%05d.gguf" % (name[:m.start()], i, n) for i in range(1, n + 1)]
+
+
+def _local(name):
+    return os.path.join(ai_dir(), "models", *name.split("/"))
+
+
 def model_path(key):
-    return os.path.join(ai_dir(), "models", MODELS[key]["file"])
+    """The file to give llama-server: the model, or the first part of it."""
+    return _local(MODELS[key]["file"])
+
+
+def part_paths(key):
+    return [_local(n) for n in part_names(key)]
 
 
 def mmproj_path(key):
@@ -138,11 +178,14 @@ def server_exe(variant):
 
 
 def model_installed(key):
-    path = model_path(key)
-    if not os.path.isfile(path) or os.path.getsize(path) < 100_000_000:
-        return False
-    with open(path, "rb") as f:
-        return f.read(4) == b"GGUF"
+    """Every part is here (a part only gets its name when it has been downloaded whole)."""
+    for path in part_paths(key):
+        if not os.path.isfile(path) or os.path.getsize(path) < 100_000_000:
+            return False
+        with open(path, "rb") as f:
+            if f.read(4) != b"GGUF":
+                return False
+    return True
 
 
 def installed_variant(preferred=None):

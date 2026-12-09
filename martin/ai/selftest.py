@@ -274,27 +274,31 @@ def main(argv=None):
 
     for key in sorted(models.MODELS):
         files = download.repo_files(models.MODELS[key]["repo"])
-        if models.spec(key, "arch"):       # the new, unproven model: show everything the repo has
+        if models.spec(key, "arch") and key == "qwen4-35b-a3b":       # the new, unproven model: show what the repo has
             print("  files of %s:" % models.MODELS[key]["repo"])
             for name, size in download.repo_tree(models.MODELS[key]["repo"]):
-                if name.lower().endswith(".gguf"):
-                    print("    %9.2f GB  %s" % (size / 2**30, name))
-        for what, resolve in (("model", download.resolve_model_url), ("picture reader", download.resolve_mmproj_url)):
-            gb, url = 0, "?"
+                if name.lower().endswith(".gguf") and "Q4_K_M" in name:
+                    print("    %9.2f GB  %s" % (size / 1e9, name))
+        for what, resolve in (("model", download.resolve_model_urls),
+                              ("picture reader", lambda k, f: [download.resolve_mmproj_url(k, f)])):
+            urls, total, ok = [], 0, True
             try:
-                url = resolve(key, files)
-                with download._open(url, {"Range": "bytes=0-3"}, timeout=30) as r:
-                    ok = r.read(4) == b"GGUF"
-                    size = (r.headers.get("Content-Range") or "/0").rsplit("/", 1)[-1]
-                detail = "%s (%.2f GB)" % (url, int(size) / 1e9 if size.isdigit() else 0)
-                if what == "model":
-                    gb = int(size) / 2**30 if size.isdigit() else 0
+                urls = resolve(key, files)
+                for url in urls:                         # every part of a split model must be there
+                    with download._open(url, {"Range": "bytes=0-3"}, timeout=30) as r:
+                        ok = ok and r.read(4) == b"GGUF"
+                        size = (r.headers.get("Content-Range") or "/0").rsplit("/", 1)[-1]
+                    total += int(size) if size.isdigit() else 0
+                detail = "%s%s (%.2f GB)" % (urls[0], " + %d more part(s)" % (len(urls) - 1) if len(urls) > 1 else "",
+                                             total / 1e9)
             except Exception as e:
-                ok, detail = False, "%s (%s) files in the repo: %s" % (url, e, files[:12] or "the repo couldn't be listed")
+                ok, detail = False, "%s (%s) files in the repo: %s" % (urls[0] if urls else "?", e,
+                                                                       [f for f in files if "Q4_K_M" in f][:8] or files[:8]
+                                                                       or "the repo couldn't be listed")
             check("%s %s can be downloaded" % (what, key), ok,
-                  key in (models.DEFAULT_MODEL, "qwen4-35b-a3b"), detail)
+                  key == models.DEFAULT_MODEL or bool(models.spec(key, "arch")), detail)
             if what == "model" and ok and models.spec(key, "arch"):
-                check_header(check, key, url, gb)
+                check_header(check, key, urls[0], total / 1e9)
     files = download.repo_files(models.IMAGE_MODELS[models.DEFAULT_IMAGE_MODEL]["repo"])
     for what, url, magic in (
             ("drawing engine", models.sd_url("vulkan"), b"PK\x03\x04"),
