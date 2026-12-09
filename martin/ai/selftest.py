@@ -353,19 +353,37 @@ def main(argv=None):
                   key == models.DEFAULT_MODEL or bool(models.spec(key, "arch")), detail)
             if what == "model" and ok and models.spec(key, "arch"):
                 check_header(check, key, urls[0], total / 1e9)
-    files = download.repo_files(models.IMAGE_MODELS[models.DEFAULT_IMAGE_MODEL]["repo"])
-    for what, url, magic in (
-            ("drawing engine", models.sd_url("vulkan"), b"PK\x03\x04"),
-            ("drawing engine (processor)", models.sd_url("cpu"), b"PK\x03\x04"),
-            ("drawing model", download.resolve_image_url(models.DEFAULT_IMAGE_MODEL, files), b"GGUF")):
+    for what, url in (("drawing engine", models.sd_url("vulkan")), ("drawing engine (processor)", models.sd_url("cpu"))):
         try:
             with download._open(url, {"Range": "bytes=0-3"}, timeout=30) as r:
-                ok = r.read(4) == magic
+                ok = r.read(4) == b"PK\x03\x04"
                 size = (r.headers.get("Content-Range") or "/0").rsplit("/", 1)[-1]
             detail = "%s (%.2f GB)" % (url, int(size) / 1e9 if size.isdigit() else 0)
         except Exception as e:
-            ok, detail = False, "%s (%s) files in the repo: %s" % (url, e, files[:12])
+            ok, detail = False, "%s (%s)" % (url, e)
         check("%s can be downloaded" % what, ok, True, detail)
+    for key, spec in models.IMAGE_MODELS.items():       # every file of every drawing model
+        files = download.repo_files(spec["repo"])
+        try:
+            urls = download.resolve_image_urls(key, files)
+        except Exception as e:
+            check("drawing model %s can be downloaded" % key, False, True, str(e))
+            continue
+        total, ok, notes = 0, True, []
+        for (option, url), magic in zip(urls, [b"GGUF"] + [None] * (len(urls) - 1)):
+            try:
+                with download._open(url, {"Range": "bytes=0-3"}, timeout=30) as r:
+                    ok = ok and (magic is None or r.read(4) == magic)
+                    size = (r.headers.get("Content-Range") or "/0").rsplit("/", 1)[-1]
+                total += int(size) if size.isdigit() else 0
+                notes.append("%s %s" % (option, url.rsplit("/", 1)[-1]))
+            except Exception as e:
+                ok = False
+                notes.append("%s %s (%s) files in the repo: %s" % (option, url, e, files[:10]))
+        check("drawing model %s can be downloaded" % key, ok, True, "%s; %.2f GB in all (the list says %.1f)" % (
+            ", ".join(notes), total / 1e9, spec["size_gb"]))
+        check("drawing model %s: the size matches what the dialog says" % key,
+              abs(total / 1e9 - spec["size_gb"]) <= 0.15 * spec["size_gb"], False, "%.2f GB real" % (total / 1e9))
     if args.check_models:
         return finish(lines, failed)
 
