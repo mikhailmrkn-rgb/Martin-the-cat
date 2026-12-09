@@ -142,30 +142,36 @@ def resolve_mmproj_url(key, files=None):
     return _url(m["repo"], pick_mmproj(files) or models.MMPROJ_FILE)
 
 
-def install_model(key, progress=None, cancel=None):
-    """Downloads the model: one file, or every part of a split model (the finished ones are kept, so an
-    interrupted download carries on where it stopped)."""
-    if models.model_installed(key):
-        return models.model_path(key)
-    urls = resolve_model_urls(key)
-    names = models.part_names(urllib.parse.unquote(urls[0].rsplit("/resolve/main/", 1)[-1]))
-    dests = [models._local(n) for n in names]
-    grand = models.MODELS[key]["size_gb"] * 1e9
+def _fetch_all(items, grand, progress, cancel, what):
+    """Downloads several files as one job with one steady progress bar. items: [(url, dest, min_bytes, magic)].
+    A file that is already whole is skipped (so an interrupted download carries on where it stopped); a file
+    only gets its real name when the download is complete."""
     done_before = 0
-    for url, dest in zip(urls, dests):
-        if os.path.isfile(dest) and os.path.getsize(dest) >= 100_000_000:
+    for url, dest, least, magic in items:
+        if os.path.isfile(dest) and os.path.getsize(dest) >= least:
             done_before += os.path.getsize(dest)
             continue
 
         def part_progress(done, total, base=done_before):
             if progress:
-                progress(base + done, max(grand, base + total) if len(urls) > 1 else total)
+                progress(base + done, max(grand, base + total) if len(items) > 1 else total)
         fetch(url, dest, part_progress, cancel)
-        with open(dest, "rb") as f:
-            if f.read(4) != b"GGUF":
-                os.remove(dest)
-                raise IOError("the downloaded file isn't a model - try again")
+        if magic:
+            with open(dest, "rb") as f:
+                if f.read(len(magic)) != magic:
+                    os.remove(dest)
+                    raise IOError("the downloaded file isn't %s - try again" % what)
         done_before += os.path.getsize(dest)
+
+
+def install_model(key, progress=None, cancel=None):
+    """Downloads the model: one file, or every part of a split model."""
+    if models.model_installed(key):
+        return models.model_path(key)
+    urls = resolve_model_urls(key)
+    names = models.part_names(urllib.parse.unquote(urls[0].rsplit("/resolve/main/", 1)[-1]))
+    _fetch_all([(u, models._local(n), 100_000_000, b"GGUF") for u, n in zip(urls, names)],
+               models.MODELS[key]["size_gb"] * 1e9, progress, cancel, "a model")
     return models.model_path(key)
 
 
@@ -210,11 +216,11 @@ def install_runtime(variant, progress=None, cancel=None):
 
 # ---- drawing ------------------------------------------------------------------------------------
 def pick_image_file(files, spec):
-    """The model file to download: the expected name, else a top-level q8_0 GGUF, else an f16 one."""
+    """The model file to download: the expected name, else a top-level GGUF of the model's quant (or q8_0, or f16)."""
     top = [f for f in files if f.lower().endswith(".gguf") and "/" not in f]
     if spec["file"] in top:
         return spec["file"]
-    for key in ("q8_0", "f16"):
+    for key in ([spec["quant"].lower()] if spec.get("quant") else []) + ["q8_0", "f16"]:
         found = sorted((f for f in top if key in f.lower()), key=len)
         if found:
             return found[0]
@@ -227,15 +233,23 @@ def resolve_image_url(key, files=None):
     return _url(spec["repo"], pick_image_file(files, spec))
 
 
+def resolve_image_urls(key, files=None):
+    """[(engine option, url)] for every file of a drawing model."""
+    spec = models.IMAGE_MODELS[key]
+    urls = [(spec.get("option", "-m"), resolve_image_url(key, files))]
+    return urls + [(option, _url(repo, name)) for option, repo, name, _ in spec.get("extras", [])]
+
+
 def install_image_model(key, progress=None, cancel=None):
     dest = models.image_model_path(key)
     if models.image_model_installed(key):
         return dest
-    fetch(resolve_image_url(key), dest, progress, cancel)
-    with open(dest, "rb") as f:
-        if f.read(4) != b"GGUF":
-            os.remove(dest)
-            raise IOError("the downloaded file isn't a drawing model - try again")
+    spec = models.IMAGE_MODELS[key]
+    urls = resolve_image_urls(key)
+    items = [(urls[0][1], dest, 100_000_000, b"GGUF")]
+    for (_, url), (_, _, name, gb) in zip(urls[1:], spec.get("extras", [])):
+        items.append((url, models.image_extra_path(key, name), int(0.5 * gb * 1e9), None))
+    _fetch_all(items, spec["size_gb"] * 1e9, progress, cancel, "a drawing model")
     return dest
 
 

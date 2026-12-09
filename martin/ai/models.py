@@ -237,10 +237,46 @@ IMAGE_MODELS = {
         "cfg": 1.0,                      # higher guidance burns its pictures
         "sampler": "euler",
         "scheduler": "discrete",
+        "shapes": {"square": (512, 512), "wide": (768, 512), "tall": (512, 768)},   # multiples of 64
+        "max_side": 768,
+        "multiple": 64,
+        "prompt_chars": 400,             # its text reader only takes about 77 words anyway
+    },
+    # Z-Image Turbo: a 6 billion parameter painter that reads long descriptions with a real language model
+    # (Qwen3 4B), so it keeps to counts, colours, places and the words it is told to write. Nine steps. It is
+    # three files: the painter itself, the language model that reads the description, and the colour decoder.
+    "z-image-turbo": {
+        "label": "Z-Image Turbo - sharp, detailed pictures",
+        "repo": "leejet/Z-Image-Turbo-GGUF",
+        "file": "z_image_turbo-Q4_K.gguf",
+        "quant": "Q4_K",
+        "option": "--diffusion-model",       # how the engine is told about the main file
+        "extras": [                          # (engine option, repo, file in the repo, size in GB)
+            ("--llm", "unsloth/Qwen3-4B-Instruct-2507-GGUF", "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", 2.5),
+            ("--vae", "Comfy-Org/z_image_turbo", "split_files/vae/ae.safetensors", 0.34),
+        ],
+        "size_gb": 6.7,
+        "about": "Follows your description closely: how many things, their colours, where they stand, even words "
+                 "on a sign. 1024 px pictures in about ten seconds on a graphics card; too slow without one.",
+        "steps": 9,
+        "max_steps": 16,
+        "cfg": 1.0,
+        "sampler": "euler",
+        "scheduler": None,                   # the engine's own choice for this model
+        "args": ["--offload-to-cpu"],        # keep the weights in RAM and move them over as needed: 6 GB cards work
+        "vae_tiling": True,
+        "shapes": {"square": (1024, 1024), "wide": (1280, 768), "tall": (768, 1280)},
+        "max_side": 1536,
+        "multiple": 16,
+        "prompt_chars": 1500,
+        "needs_gpu": True,                   # on a processor one picture takes a quarter of an hour
+        "fallback": "sd-turbo",
+        # seconds for one default-size picture: graphics card (warm, first), processor (warm, first)
+        "seconds": (12.0, 45.0, 900.0, 1100.0),
     },
 }
 DEFAULT_IMAGE_MODEL = "sd-turbo"
-SHAPES = {"square": (512, 512), "wide": (768, 512), "tall": (512, 768)}   # multiples of 64, near 512 px
+SHAPES = IMAGE_MODELS[DEFAULT_IMAGE_MODEL]["shapes"]
 
 
 def sd_runtime_dir(variant):
@@ -267,12 +303,30 @@ def image_model_path(key):
     return os.path.join(ai_dir(), "models", IMAGE_MODELS[key]["file"])
 
 
+def image_extra_path(key, repo_file):
+    """Where a drawing model's other file (its text reader, its colour decoder) is kept."""
+    return os.path.join(ai_dir(), "models", "%s-%s" % (key, repo_file.rsplit("/", 1)[-1]))
+
+
+def image_components(key):
+    """[(engine option, local path)] of every file the drawing engine is started with."""
+    spec = IMAGE_MODELS[key]
+    return [(spec.get("option", "-m"), image_model_path(key))] + \
+           [(option, image_extra_path(key, name)) for option, _, name, _ in spec.get("extras", [])]
+
+
 def image_model_installed(key):
     path = image_model_path(key)
     if not os.path.isfile(path) or os.path.getsize(path) < 100_000_000:
         return False
     with open(path, "rb") as f:
-        return f.read(4) == b"GGUF"
+        if f.read(4) != b"GGUF":
+            return False
+    for _, repo, name, gb in IMAGE_MODELS[key].get("extras", []):     # (a file only gets its name when whole)
+        extra = image_extra_path(key, name)
+        if not os.path.isfile(extra) or os.path.getsize(extra) < 0.5 * gb * 1e9:
+            return False
+    return True
 
 
 def installed_sd_variant(preferred=None):

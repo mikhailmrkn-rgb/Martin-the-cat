@@ -36,9 +36,10 @@ Picture = namedtuple("Picture", "png seed seconds backend device")
 
 
 class ImageError(Exception):
-    def __init__(self, message, cancelled=False):
+    def __init__(self, message, cancelled=False, needs_gpu=False):
         super().__init__(message)
         self.cancelled = cancelled
+        self.needs_gpu = needs_gpu      # the painter wanted is too heavy for the processor and no card could be used
 
 
 # ---- the progress bar ------------------------------------------------------------------------------
@@ -209,11 +210,15 @@ class ImageServer:
             if not variants:
                 raise ImageError("The drawing engine isn't downloaded yet.")
             tried = []
+            needs_gpu = models.IMAGE_MODELS[self.model_key].get("needs_gpu")
             for variant in variants:
                 devices = self.list_devices(variant)
                 gpus = [d for d in (devices or []) if is_gpu(d[0])]
-                modes = [True] if (force_cpu or not self.use_gpu or (devices is not None and not gpus)) \
-                    else [False, True]
+                cpu_only = force_cpu or not self.use_gpu or (devices is not None and not gpus)
+                if needs_gpu and cpu_only:       # (too slow on a processor: a quarter of an hour a picture)
+                    tried.append("%s: no graphics card to use" % variant)
+                    continue
+                modes = [True] if cpu_only else ([False] if needs_gpu else [False, True])
                 for cpu in modes:
                     try:
                         if status:
@@ -228,13 +233,20 @@ class ImageServer:
                         tried.append("%s/%s: %s" % (variant, "cpu" if cpu else "gpu", e))
                         log.warning("sd-server failed to start (%s)", tried[-1])
                         self.stop()
+            if needs_gpu:
+                raise ImageError("This painter needs a graphics card, and I couldn't use one here (%s)." %
+                                 (tried[-1] if tried else "none found"), needs_gpu=True)
             raise ImageError("The drawing engine couldn't start. " + (tried[-1] if tried else ""))
 
     def _start(self, variant, cpu):
         exe = models.sd_server_exe(variant)
         self.port = _free_port()
-        cmd = [exe, "-m", models.image_model_path(self.model_key), "--model-dir", os.path.join(models.ai_dir(), "models"),
-               "--listen-ip", "127.0.0.1", "--listen-port", str(self.port)]
+        cmd = [exe]
+        for option, path in models.image_components(self.model_key):      # the painter, and its other files
+            cmd += [option, path]
+        cmd += ["--model-dir", os.path.join(models.ai_dir(), "models"),
+                "--listen-ip", "127.0.0.1", "--listen-port", str(self.port)]
+        cmd += list(models.IMAGE_MODELS[self.model_key].get("args", []))
         if cpu:
             cmd += ["--backend", "cpu"]
         logf = open(self.log_path, "w", encoding="utf-8", errors="replace")
@@ -331,17 +343,26 @@ class ImageServer:
         known = self.history.get((width, height, steps, self.backend))
         if known:
             return known
+        spec = models.IMAGE_MODELS[self.model_key]
+        if spec.get("seconds"):             # measured for this model's own default picture
+            gpu_warm, gpu_cold, cpu_warm, cpu_cold = spec["seconds"]
+            warm, cold = (gpu_warm, gpu_cold) if self.backend == "gpu" else (cpu_warm, cpu_cold)
+            ref_w, ref_h = spec["shapes"]["square"]
+            return (warm if self.pictures else cold) * (width * height / float(ref_w * ref_h)) * (steps / float(spec["steps"]))
         warm, cold = (2.5, 7.0) if self.backend == "gpu" else (25.0, 40.0)
         return (warm if self.pictures else cold) * (width * height / 262144.0) * (0.6 + 0.4 * steps)
 
     def _generate(self, prompt, width, height, steps, seed, progress, cancel):
         spec = models.IMAGE_MODELS[self.model_key]
-        # SD-Turbo needs its own settings in every request (one step, no guidance): the server's
+        # Every model needs its own settings in every request (SD-Turbo: one step and no guidance): the server's
         # defaults are for ordinary models and would be slow and burn the picture.
+        params = {"sample_method": spec["sampler"], "sample_steps": steps, "guidance": {"txt_cfg": spec["cfg"]}}
+        if spec.get("scheduler"):
+            params["scheduler"] = spec["scheduler"]
         body = {"prompt": prompt, "width": int(width), "height": int(height), "seed": seed, "batch_count": 1,
-                "sample_params": {"scheduler": spec["scheduler"], "sample_method": spec["sampler"],
-                                  "sample_steps": steps, "guidance": {"txt_cfg": spec["cfg"]}},
-                "output_format": "png"}
+                "sample_params": params, "output_format": "png"}
+        if spec.get("vae_tiling"):          # decoding a big picture in tiles needs far less video memory
+            body["vae_tiling_params"] = {"enabled": True}
         job = self._request("POST", "/sdcpp/v1/img_gen", body)
         jid = job.get("id")
         if not jid:
@@ -389,9 +410,9 @@ class ImageServer:
 
 
 # ---- what the app uses ---------------------------------------------------------------------------------
-def clean_prompt(text):
+def clean_prompt(text, limit=400):
     text = re.sub(r"\s+", " ", str(text or "")).strip().strip("\"'`“”«»")
-    return text[:400]
+    return text[:limit]
 
 
 def picture_name(prompt, now=None):
@@ -399,17 +420,19 @@ def picture_name(prompt, now=None):
     return "Martin %s - %s.png" % ((now or _dt.datetime.now()).strftime("%Y-%m-%d %H%M%S"), slug)
 
 
-def size_for(shape):
-    """'square' / 'wide' / 'tall' (or '768x512') -> (width, height), multiples of 64 and not too big."""
+def size_for(shape, key=models.DEFAULT_IMAGE_MODEL):
+    """'square' / 'wide' / 'tall' (or '768x512') -> (width, height), in steps the model likes and not too big."""
+    spec = models.IMAGE_MODELS[key]
+    shapes, side, step = spec["shapes"], spec["max_side"], spec["multiple"]
     shape = str(shape or "square").strip().lower()
-    if shape in models.SHAPES:
-        return models.SHAPES[shape]
+    if shape in shapes:
+        return shapes[shape]
     m = re.fullmatch(r"(\d{3,4})\s*[x×]\s*(\d{3,4})", shape)
     if m:
-        w, h = (max(256, min(768, int(round(int(v) / 64.0)) * 64)) for v in m.groups())
+        w, h = (max(256, min(side, int(round(int(v) / float(step))) * step)) for v in m.groups())
         return w, h
-    return models.SHAPES["wide" if shape in ("landscape", "horizontal") else "tall"
-                         if shape in ("portrait", "vertical") else "square"]
+    return shapes["wide" if shape in ("landscape", "horizontal") else "tall"
+                  if shape in ("portrait", "vertical") else "square"]
 
 
 class Painter:
@@ -437,17 +460,30 @@ class Painter:
             return s
 
     def draw(self, prompt, shape, settings, folder, steps=None, seed=None, progress=None, status=None):
-        """Paints and saves a picture. Returns (path, Picture). Raises ImageError."""
-        prompt = clean_prompt(prompt)
+        """Paints and saves a picture. Returns (path, Picture). Raises ImageError. A painter that needs a graphics
+        card hands over to the quick one when there is none (or the card can't do it)."""
+        key = settings.get("image_model") or models.DEFAULT_IMAGE_MODEL
+        prompt = clean_prompt(prompt, models.IMAGE_MODELS[key].get("prompt_chars", 400))
         if not prompt:
             raise ImageError("say what to draw")
         if self.busy:
             raise ImageError("I'm already painting another picture")
-        width, height = size_for(shape)
         self.busy = True
         self.cancel.clear()
         try:
-            pic = self.server_for(settings).generate(prompt, width, height, steps, seed, progress, self.cancel, status)
+            try:
+                pic = self._paint(key, prompt, shape, settings, steps, seed, progress, status)
+            except ImageError as e:
+                fallback = models.IMAGE_MODELS[key].get("fallback")
+                if not e.needs_gpu or self.cancel.is_set():
+                    raise
+                if not (fallback and models.image_model_installed(fallback)):
+                    raise ImageError("%s Choose the quick painter in Settings > Drawing." % e, needs_gpu=True)
+                log.warning("%s: using %s instead", e, fallback)
+                if status:
+                    status("My better painter needs a graphics card - using the quick one…")
+                prompt = clean_prompt(prompt, models.IMAGE_MODELS[fallback].get("prompt_chars", 400))
+                pic = self._paint(fallback, prompt, shape, settings, None, seed, progress, status)
         finally:
             self.busy = False
         os.makedirs(folder, exist_ok=True)
@@ -455,6 +491,11 @@ class Painter:
         with open(path, "wb") as f:
             f.write(pic.png)
         return path, pic
+
+    def _paint(self, key, prompt, shape, settings, steps, seed, progress, status):
+        width, height = size_for(shape, key)
+        server = self.server_for(dict(settings, image_model=key))
+        return server.generate(prompt, width, height, steps, seed, progress, self.cancel, status)
 
     def stop_drawing(self):
         self.cancel.set()
