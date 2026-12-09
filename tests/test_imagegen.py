@@ -57,11 +57,40 @@ def test_progress_follows_the_stages_and_only_moves_forward():
 
 
 def test_progress_runs_on_time_when_the_server_reports_little():
-    """Only 'preparing' is ever reported: the bar still moves, but never claims more than that stage allows."""
+    """Only 'preparing' is ever reported (no counts): the bar keeps running on time, it doesn't wait for more."""
     seen = run_bar([{"stage": "preparing"}] * 80, expected=10.0)
     values = [v for v, _ in seen]
-    assert values == sorted(values) and values[10] > values[2] and values[-1] <= 0.36 + 1e-9
-    assert values[-1] > 0.3                                         # it got close to that stage's ceiling
+    assert values == sorted(values) and values[10] > values[2] and values[-1] > 0.9
+    assert seen[0][1] == "Waking up the painter…" and seen[-1][1] == "Painting…"   # (quiet for a while)
+
+
+def test_the_real_servers_silence_does_not_stall_the_bar():
+    """What a Windows build machine's engine really reported for one picture on the processor: model parts
+    loading (counted in tensors), 'preparing', then nothing for 40 seconds until the picture was done."""
+    reports = [(0.0, {"stage": "waiting"}), (0.1, {"stage": "loading"}),
+               (0.3, {"stage": "loading", "completed": 0, "total": 372}),
+               (0.5, {"stage": "loading", "completed": 372, "total": 372}),
+               (1.0, {"stage": "loading", "completed": 0, "total": 686}),
+               (1.5, {"stage": "loading", "completed": 462, "total": 686}),
+               (1.7, {"stage": "loading", "completed": 686, "total": 686}),
+               (2.0, {"stage": "preparing"}),
+               (13.5, {"stage": "loading", "completed": 0, "total": 140}),
+               (13.8, {"stage": "loading", "completed": 140, "total": 140})]
+    bar, seen, last = imagegen.Progress(55.0), [], {}
+    t = 0.0
+    while t < 55.0:
+        for at, rep in reports:
+            if at <= t:
+                last = rep
+        seen.append((t, ) + bar.update(last, t))
+        t += 0.15
+    values = [v for _, v, _ in seen]
+    assert values == sorted(values) and values[-1] < 0.995
+    at = lambda sec: next(v for t_, v, _ in seen if t_ >= sec)                      # noqa: E731
+    assert at(3.0) < at(15.0) < at(30.0) < at(45.0) < at(54.0)                       # moves all the way through
+    assert at(30.0) - at(15.0) > 0.1 and at(45.0) - at(30.0) > 0.1                   # not a crawl or a stall
+    label_at = lambda sec: next(l for t_, _, l in seen if t_ >= sec)                # noqa: E731
+    assert label_at(1.6).startswith("Waking up the painter") and label_at(30.0) == "Painting…"
 
 
 def test_progress_never_stalls_after_the_expected_time():
@@ -70,7 +99,7 @@ def test_progress_never_stalls_after_the_expected_time():
     p = {"stage": "executing"}
     a, b, c = (bar.update(p, t)[0] for t in (4.0, 12.0, 40.0))
     assert a < b < c < 0.995
-    assert bar.update({"stage": "preparing"}, 41.0)[0] == c         # an earlier stage can't pull it back
+    assert bar.update({"stage": "preparing"}, 41.0)[0] >= c         # an earlier stage can't pull it back
 
 
 def test_the_server_can_pull_the_bar_forward():

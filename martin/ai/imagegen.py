@@ -50,7 +50,7 @@ class ImageError(Exception):
 # stage: (floor, ceiling) of the bar while that stage is the current one
 SPANS = {
     "queued": (0.00, 0.04), "waiting": (0.00, 0.04),
-    "preparing": (0.02, 0.36), "loading": (0.02, 0.36),
+    "preparing": (0.02, 0.36), "loading": (0.02, 0.18),          # (loading comes in several parts, each counted)
     "conditioning": (0.30, 0.50),
     "executing": (0.30, 0.97),
     "sampling": (0.45, 0.90),
@@ -68,12 +68,22 @@ LABELS = {
 
 class Progress:
     """Turns the server's job progress into one steady number between 0 and 1 and a short label.
-    `expected` is how many seconds the picture should take. The value only moves forward."""
+    `expected` is how many seconds the picture should take. The value only moves forward.
+
+    What the real server does (measured on a Windows build machine): "waiting", then "loading" for
+    each model part counted in tensors, then "preparing", and after that it says nothing until the
+    picture is done, although most of the time is spent painting. So a stage report is trusted as
+    a ceiling only while that stage is still counting; once it goes quiet the bar just keeps running
+    on time, and the label says "Painting…"."""
+
+    QUIET = 2.5          # seconds without a new report before the last stage no longer describes the work
 
     def __init__(self, expected=10.0):
         self.expected = max(1.0, float(expected))
         self.value = 0.0
         self._t0 = None
+        self._mark = None
+        self._changed = 0.0
 
     def timed(self, t):
         """Where the bar would be after t seconds: steady until the expected time, then slowly creeping."""
@@ -86,20 +96,26 @@ class Progress:
             self._t0 = now
         stage = p.get("stage") or "queued"
         completed, total = p.get("completed"), p.get("total")
+        mark = (stage, p.get("detail"), p.get("pass"), completed, total)
+        if mark != self._mark:
+            self._mark, self._changed = mark, now
+        quiet = now - self._changed > self.QUIET
         label = LABELS.get(stage) or stage.replace("_", " ").capitalize() + "…"
         v = self.timed(now - self._t0)
         span = SPANS.get(stage)
         if span is not None:
             lo, hi = span
-            floor = lo
+            floor, counting = lo, stage in ("queued", "waiting")       # (nothing runs while it waits)
             if total:
                 done = max(0, min(int(completed or 0), int(total)))
-                floor = lo + (hi - lo) * done / total
+                floor, counting = lo + (hi - lo) * done / total, done < total
                 if stage == "sampling":
                     label = "Painting… step %d of %d" % (min(done + 1, int(total)), int(total))
                 elif stage in ("loading", "preparing"):
                     label = "Waking up the painter… %d%%" % round(100.0 * done / total)
-            v = max(floor, min(v, hi))
+            if quiet and stage in ("loading", "preparing", "conditioning", "executing"):
+                label = "Painting…"          # the server has gone quiet: it's busy with the real work
+            v = max(floor, min(v, hi)) if counting and not quiet else max(floor, v)
         self.value = max(self.value, min(v, 0.995))
         return self.value, label
 

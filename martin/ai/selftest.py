@@ -194,7 +194,9 @@ def check_drawing(check, args, ctx):
         ok, detail = False, repr(e)
     check("draws a real 512x512 picture", ok, detail=detail)
     fractions = [f for f, _ in marks if f < 1.0]
-    steady = len(fractions) >= 5 and fractions == sorted(fractions) and 0 <= min(fractions) and max(fractions) < 1.0
+    half = len(fractions) // 2
+    steady = len(fractions) >= 5 and fractions == sorted(fractions) and 0 <= min(fractions) and \
+        max(fractions) < 1.0 and fractions[-1] - fractions[half] > 0.05      # still moving in the second half
     # how the bar moved while it painted: every 10th update
     path_of_bar = ["%.2f" % f for f in fractions[::max(1, len(fractions) // 12)]]
     check("progress bar is steady", steady, required=False,
