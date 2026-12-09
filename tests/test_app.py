@@ -377,10 +377,15 @@ def test_the_chat_shows_a_progress_bar_and_the_picture(app, monkeypatch, tmp_pat
         _drawing_app(a, monkeypatch, tmp_path, fake)
         step(a, 1)
         a.open_chat()
+        seen, real = [], a.chat.set_progress
+
+        def record(value, label=""):                       # every update the chat gets, not a sample of it
+            real(value, label)
+            if value is not None:
+                seen.append((a.chat.progress.isVisible(), a.chat.progress.value, a.chat.progress.label))
+        a.chat.set_progress = record
         a.on_message("/draw a red apple on a table")
-        seen = []
-        _pump(a, lambda: (seen.append((a.chat.progress.isVisible(), a.chat.progress.value, a.chat.progress.label))
-                          or any(k == "picture" for k, _ in a.chat.entries)))
+        _pump(a, lambda: any(k == "picture" for k, _ in a.chat.entries))
         pictures = [t for k, t in a.chat.entries if k == "picture"]
         assert len(pictures) == 1
         path, _, caption = pictures[0].partition("\n")
