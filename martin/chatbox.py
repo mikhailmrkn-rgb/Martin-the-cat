@@ -447,7 +447,7 @@ class EmptyState(Row):
             b.clicked.connect(lambda _=False, t=text: on_pick(t))
             lay.addWidget(b)
             self.buttons.append(b)
-        self.setFixedHeight(6 + 60 + 5 + 28 + 5 + 18 + 5 + 8 + len(SUGGESTIONS) * 41 + 4)
+        self.setFixedHeight(lay.totalSizeHint().height())      # (what the fonts here need: it differs per PC)
 
     def set_name(self, name):
         self.title.setText("Hi, I'm %s!" % html_escape(name))

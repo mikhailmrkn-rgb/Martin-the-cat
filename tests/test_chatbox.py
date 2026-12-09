@@ -129,6 +129,14 @@ def test_the_hello_offers_things_to_try(chat):
     assert chat.entries == [] and chat.view.empty is not None and resets == [1]
 
 
+def test_the_hello_is_as_tall_as_its_content_needs(chat):
+    """On a real Windows PC the fonts were taller than a hand-added height, and a scroll bar appeared."""
+    hello = chat.view.empty
+    assert hello.height() == hello.layout().totalSizeHint().height()
+    assert chat.view.content_height() == hello.height() + 4
+    assert not chat.view.verticalScrollBar().isVisible()
+
+
 def test_nothing_you_type_becomes_markup(chat):
     chat.add_user('<b>bold</b> <img src="file:///C:/secret.png"> javascript:alert(1) https://example.com/ok')
     settle()
