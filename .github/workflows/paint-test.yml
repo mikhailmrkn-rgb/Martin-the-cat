@@ -1,0 +1,46 @@
+name: Paint a test picture
+
+# Installs a drawing model on a Windows runner (no graphics card: the processor, slowly) and paints one picture,
+# which is printed into the log as a base64 JPEG. Started by hand.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch to test"
+        default: "image-upgrade"
+      model:
+        description: "Drawing model key"
+        default: "z-image-turbo"
+      shape:
+        description: "Size, e.g. 512x512"
+        default: "512x512"
+
+permissions:
+  contents: read
+
+jobs:
+  paint:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      MARTIN_AI_DIR: C:\martin-ai
+      MARTIN_PAINT_ON_CPU: "1"
+      MARTIN_JOB_TIMEOUT: "6000"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install python-docx openpyxl python-pptx pypdf pillow
+      - name: Paint
+        run: python -m martin.ai.selftest --paint ${{ inputs.model }} --shape ${{ inputs.shape }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Martin-paint-test
+          path: |
+            ai-selftest-report.txt
+            ai-selftest-files/
+            C:\martin-ai\image-server.log
