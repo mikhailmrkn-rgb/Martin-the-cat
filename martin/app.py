@@ -1342,8 +1342,12 @@ def main(argv=None):
     if selftest:
         # The report and screenshots are written. Qt's and Python's teardown crashes now and then on the build
         # machine (exit code 0xC0000409) and would fail a run whose checks all passed: leave at once instead.
-        logging.shutdown()
-        sys.stdout.flush()
-        sys.stderr.flush()
+        try:
+            logging.shutdown()
+            for stream in (sys.stdout, sys.stderr):     # both are None in the windowed .exe
+                if stream is not None:
+                    stream.flush()
+        except Exception:
+            pass
         os._exit(code)
     return code
