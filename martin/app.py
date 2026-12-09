@@ -1217,6 +1217,9 @@ class MartinTheCatApp(QObject):
             add("Wake %s up" % name, lambda: (self.wake(), self.say(brain.say("wake"))))
         else:
             add("Nap time", lambda: (self.nap(), self.say(brain.say("sleep"))))
+        pictures = ai_tools.pictures_dir()
+        if os.path.isdir(pictures) and hasattr(os, "startfile"):
+            add("Open %s's pictures" % name, lambda: os.startfile(pictures))
         if self.hidden_by_user:
             add("Show %s" % name, self.show_cat)
         else:

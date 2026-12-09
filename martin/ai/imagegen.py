@@ -139,6 +139,7 @@ class ImageServer:
         self.backend = ""          # "gpu" or "cpu": what it runs on now
         self.device = ""           # the graphics card in use ("" on the processor)
         self.devices = None        # [(name, description)] found by the engine
+        self._devices = {}         # variant -> the list found (asking the engine takes a second or two)
         self.history = {}          # (width, height, steps, backend) -> seconds the last warm picture took
         self.trace = []            # the last job's progress reports: (seconds, stage, detail, completed, total)
         self.pictures = 0          # pictures this engine process has painted (the first one loads the model)
@@ -155,6 +156,11 @@ class ImageServer:
 
     # ---- start / stop ------------------------------------------------------------------------------
     def list_devices(self, variant):
+        if variant not in self._devices:
+            self._devices[variant] = self._ask_devices(variant)
+        return self._devices[variant]
+
+    def _ask_devices(self, variant):
         exe = models.sd_server_exe(variant)
         try:
             r = subprocess.run([exe, "--list-devices"], capture_output=True, timeout=45, cwd=os.path.dirname(exe),
