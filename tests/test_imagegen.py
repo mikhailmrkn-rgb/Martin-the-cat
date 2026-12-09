@@ -15,8 +15,8 @@ def fast(monkeypatch, tmp_path):
     monkeypatch.setenv("MARTIN_AI_DIR", str(tmp_path / "ai"))
 
 
-def make_server(fake, backend="gpu", device="GeForce RTX 3060"):
-    s = imagegen.ImageServer("sd-turbo", None, True)
+def make_server(fake, backend="gpu", device="GeForce RTX 3060", key="sd-turbo"):
+    s = imagegen.ImageServer(key, None, True)
     s.port, s.backend, s.device = fake.port, backend, device
     s.proc = types.SimpleNamespace(poll=lambda: None)
     s.started = []
@@ -360,3 +360,256 @@ def test_the_tool_asks_the_app_to_draw():
     assert ctx.got == ("a ginger cat", "wide") and "x.png" in out and "shown in the chat" in out
     assert tools.execute("generate_image", {"prompt": "x"}, tools.ToolContext()).startswith("error")
     assert tools.execute("generate_image", {}, ctx) == "error: missing prompt"
+
+
+# ---- the second, stronger painter (Z-Image Turbo) -------------------------------------------------------
+Z = "z-image-turbo"
+
+
+def make_z_files(spec_key=Z, skip=None):
+    """Creates the painter's files (sparse: no real disk is used)."""
+    for _, path in models.image_components(spec_key):
+        if skip and skip in path:
+            continue
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"GGUF" if path.endswith(".gguf") else b"\x08\0\0\0\0\0\0\0")
+            f.truncate(max(150_000_000, int(0.6e9 * 4)))
+
+
+def test_the_stronger_painter_is_three_files_and_is_only_ready_with_all_of_them():
+    spec = models.IMAGE_MODELS[Z]
+    assert [o for o, _ in models.image_components(Z)] == ["--diffusion-model", "--llm", "--vae"]
+    assert [o for o, _ in models.image_components("sd-turbo")] == ["-m"]
+    assert spec["needs_gpu"] and spec["fallback"] == "sd-turbo" and spec["steps"] == 9 and spec["cfg"] == 1.0
+    assert spec["size_gb"] >= sum(gb for *_, gb in spec["extras"]) + 3
+    assert not models.image_model_installed(Z)
+    make_z_files(skip="ae.safetensors")
+    assert not models.image_model_installed(Z)                         # the colour decoder is missing
+    make_z_files()
+    assert models.image_model_installed(Z) and not models.image_model_installed("sd-turbo")
+
+
+def test_all_the_painters_files_are_downloaded_as_one_job(monkeypatch):
+    seen, fetched = [], []
+
+    def fake_fetch(url, dest, progress=None, cancel=None):
+        fetched.append((url.split("/resolve/main/")[0].split("huggingface.co/")[1], os.path.basename(dest)))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(b"GGUF")
+            f.truncate(4_000_000_000 if dest.endswith("Q4_K.gguf") else 2_600_000_000 if "Qwen3" in dest else 340_000_000)
+        progress(10, 20)
+        progress(20, 20)
+    monkeypatch.setattr(download, "fetch", fake_fetch)
+    monkeypatch.setattr(download, "repo_files", lambda repo: ["z_image_turbo-Q4_K.gguf", "z_image_turbo-Q8_0.gguf"])
+    urls = download.resolve_image_urls(Z, ["z_image_turbo-Q4_K.gguf"])
+    assert [o for o, _ in urls] == ["--diffusion-model", "--llm", "--vae"]
+    assert urls[0][1].endswith("/leejet/Z-Image-Turbo-GGUF/resolve/main/z_image_turbo-Q4_K.gguf")
+    assert urls[1][1].endswith("/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf")
+    assert urls[2][1].endswith("/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors")
+    download.install_image_model(Z, lambda d, t: seen.append((d, t)))
+    assert models.image_model_installed(Z) and len(fetched) == 3
+    assert all(d <= t for d, t in seen) and seen == sorted(seen)                 # one steady bar over all three
+    fetched.clear()
+    download.install_image_model(Z)
+    assert fetched == []
+    # the expected file renamed in its repository: a file of the same quality is found
+    assert download.pick_image_file(["z_image_turbo_v2-Q4_K.gguf", "x-Q8_0.gguf"], models.IMAGE_MODELS[Z]) == \
+        "z_image_turbo_v2-Q4_K.gguf"
+
+
+def _start_command(monkeypatch, key, cpu):
+    seen = []
+    monkeypatch.setattr(models, "sd_server_exe", lambda v: "/x/sd-server")
+    monkeypatch.setattr(imagegen.subprocess, "Popen", lambda cmd, **kw: seen.append(cmd) or
+                        types.SimpleNamespace(poll=lambda: None))
+
+    class Up:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setattr(imagegen.urllib.request, "urlopen", lambda *a, **k: Up())
+    os.makedirs(models.ai_dir(), exist_ok=True)
+    imagegen.ImageServer(key, "vulkan", True)._start("vulkan", cpu)
+    return seen[0]
+
+
+def test_the_engine_is_started_with_every_file_of_the_painter(monkeypatch):
+    big = _start_command(monkeypatch, Z, False)
+    for option, path in models.image_components(Z):
+        assert big[big.index(option) + 1] == path
+    assert "-m" not in big and "--offload-to-cpu" in big and "--backend" not in big
+    small = _start_command(monkeypatch, "sd-turbo", True)
+    assert small[small.index("-m") + 1] == models.image_model_path("sd-turbo")
+    assert "--llm" not in small and "--offload-to-cpu" not in small and small[small.index("--backend") + 1] == "cpu"
+
+
+def test_the_stronger_painter_gets_its_own_settings_in_the_request():
+    fake = FakeSD()
+    try:
+        make_server(fake, key=Z).generate("three apples", 1024, 1024, seed=5)
+        (body,) = fake.submitted()
+        sp = body["sample_params"]
+        assert (sp["sample_steps"], sp["sample_method"], sp["guidance"]["txt_cfg"]) == (9, "euler", 1.0)
+        assert "scheduler" not in sp and body["vae_tiling_params"] == {"enabled": True}
+        assert (body["width"], body["height"]) == (1024, 1024)
+    finally:
+        fake.close()
+    fake = FakeSD()
+    try:
+        make_server(fake, key="sd-turbo").generate("three apples", 512, 512, seed=5)
+        assert "vae_tiling_params" not in fake.submitted()[0]
+        assert fake.submitted()[0]["sample_params"]["scheduler"] == "discrete"
+    finally:
+        fake.close()
+
+
+def test_sizes_and_prompt_length_follow_the_painter():
+    assert imagegen.size_for("square", Z) == (1024, 1024) and imagegen.size_for("wide", Z) == (1280, 768)
+    assert imagegen.size_for("portrait", Z) == (768, 1280)
+    assert imagegen.size_for("4000x4000", Z) == (1536, 1536) and imagegen.size_for("700x500", Z) == (704, 496)
+    assert imagegen.size_for("square") == (512, 512) and imagegen.size_for("wide") == (768, 512)
+    assert imagegen.size_for("4000x4000") == (768, 768)
+    long = "an apple " * 100
+    assert len(imagegen.clean_prompt(long)) == 400 and len(imagegen.clean_prompt(long, 1500)) == len(long.strip())
+    assert models.IMAGE_MODELS[Z]["prompt_chars"] > 3 * models.IMAGE_MODELS["sd-turbo"]["prompt_chars"]
+
+
+def test_the_bar_plans_for_the_stronger_painter_by_its_own_numbers():
+    gpu = make_server(FakeSD(), key=Z)
+    gpu.backend = "gpu"
+    assert gpu.expected_seconds(1024, 1024, 9) == 45.0                  # the first picture also loads the model
+    gpu.pictures = 1
+    assert gpu.expected_seconds(1024, 1024, 9) == 12.0
+    assert gpu.expected_seconds(512, 512, 9) == 3.0 and gpu.expected_seconds(1024, 1024, 18) == 24.0
+    quick = make_server(FakeSD(), key="sd-turbo")
+    quick.backend = "gpu"
+    assert quick.expected_seconds(512, 512, 1) == 7.0
+
+
+def test_the_heavy_painter_wont_run_on_a_processor(monkeypatch):
+    monkeypatch.setattr(models, "image_model_installed", lambda k: True)
+    monkeypatch.setattr(models, "sd_server_exe", lambda v: "/x/sd-server" if v == "vulkan" else None)
+    started, devices = [], {}
+    monkeypatch.setattr(imagegen.ImageServer, "list_devices", lambda self, v: devices["list"])
+    monkeypatch.setattr(imagegen.ImageServer, "stop", lambda self: None)
+    fail_gpu = {"on": False}
+
+    def start(self, variant, cpu):
+        started.append((variant, cpu))
+        if fail_gpu["on"] and not cpu:
+            raise imagegen.ImageError("out of video memory")
+    monkeypatch.setattr(imagegen.ImageServer, "_start", start)
+    card, nothing = [("Vulkan0", "NVIDIA GeForce RTX 3060")], [("CPU", "Intel(R) Core(TM) i7")]
+    devices["list"] = card
+    imagegen.ImageServer(Z, None, True).ensure_started()
+    assert started == [("vulkan", False)]
+    for list_, use_gpu, force in ((nothing, True, False), (card, False, False), (card, True, True)):
+        started.clear()
+        devices["list"] = list_
+        with pytest.raises(imagegen.ImageError, match="needs a graphics card") as err:
+            imagegen.ImageServer(Z, None, use_gpu).ensure_started(force_cpu=force)
+        assert err.value.needs_gpu and started == []                      # it didn't even try the processor
+    started.clear()
+    devices["list"], fail_gpu["on"] = card, True                           # the card is there but can't do it
+    with pytest.raises(imagegen.ImageError):
+        imagegen.ImageServer(Z, None, True).ensure_started()
+    assert started == [("vulkan", False)]
+    monkeypatch.setenv("MARTIN_PAINT_ON_CPU", "1")                          # (the tests of the real engine)
+    started.clear()
+    devices["list"] = nothing
+    imagegen.ImageServer(Z, None, True).ensure_started()
+    assert started == [("vulkan", True)]
+
+
+def test_the_quick_painter_takes_over_when_the_better_one_cant_run(monkeypatch, tmp_path):
+    fakes, said = FakeSD(), []
+    try:
+        quick = make_server(fakes)
+        better = types.SimpleNamespace(generate=lambda *a, **k: (_ for _ in ()).throw(
+            imagegen.ImageError("This painter needs a graphics card, and I couldn't use one here.", needs_gpu=True)))
+        painter = imagegen.Painter()
+        painter.server_for = lambda s: better if s["image_model"] == Z else quick
+        settings = {"image_model": Z, "use_gpu": True}
+        monkeypatch.setattr(models, "image_model_installed", lambda k: k == "sd-turbo")
+        path, pic = painter.draw("three red apples", "wide", settings, str(tmp_path), status=said.append)
+        assert open(path, "rb").read() == png_bytes()
+        assert (fakes.submitted()[0]["width"], fakes.submitted()[0]["height"]) == (768, 512)     # the quick painter's wide
+        assert any("quick one" in t for t in said) and not painter.busy
+        monkeypatch.setattr(models, "image_model_installed", lambda k: False)                    # no quick painter either
+        with pytest.raises(imagegen.ImageError, match="Settings > Drawing"):
+            painter.draw("three red apples", "square", settings, str(tmp_path))
+        assert not painter.busy
+        # ordinary failures are not hidden behind the other painter
+        better.generate = lambda *a, **k: (_ for _ in ()).throw(imagegen.ImageError("the picture took too long"))
+        monkeypatch.setattr(models, "image_model_installed", lambda k: True)
+        with pytest.raises(imagegen.ImageError, match="too long"):
+            painter.draw("three red apples", "square", settings, str(tmp_path))
+    finally:
+        fakes.close()
+
+
+def test_a_card_only_painter_is_refused_before_anything_is_downloaded(monkeypatch):
+    calls = []
+    monkeypatch.setattr(download, "install_sd_runtime", lambda v, p=None, c=None: calls.append(("engine", v)))
+    monkeypatch.setattr(download, "install_image_model", lambda k, p=None, c=None: calls.append(("model", k)))
+    monkeypatch.setattr(models, "sd_server_exe", lambda v: "/x/sd-server")
+    monkeypatch.setattr(models, "installed_sd_variant", lambda p=None: "vulkan")
+    monkeypatch.setattr(models, "image_model_installed", lambda k: False)
+    found = {"list": [("CPU", "Intel(R) Core(TM) i7")]}
+    monkeypatch.setattr(imagegen.ImageServer, "list_devices", lambda self, v: found["list"])
+    with pytest.raises(imagegen.ImageError, match="needs a graphics card") as err:
+        setup.install_images(Z, True)
+    assert err.value.needs_gpu and calls == []                              # nothing was downloaded
+    found["list"] = [("Vulkan0", "AMD Radeon RX 6600")]
+    with pytest.raises(imagegen.ImageError, match="switched off"):
+        setup.install_images(Z, False)
+    assert calls == []
+    # with a card, the quick painter on a PC without one is still fine
+    found["list"] = [("CPU", "Intel(R) Core(TM) i7")]
+
+    class S:
+        def __init__(self, key, variant, gpu):
+            self.variant, self.backend, self.device = variant, "cpu", ""
+
+        def ensure_started(self, status=None):
+            pass
+
+        def stop(self):
+            pass
+    monkeypatch.setattr(setup, "ImageServer", S)
+    assert setup.install_images("sd-turbo", True).backend == "cpu" and calls == [("model", "sd-turbo")]
+
+
+def test_the_tool_tells_the_ai_to_keep_every_detail():
+    schema = {t["function"]["name"]: t["function"] for t in tools.openai_schemas()}["generate_image"]
+    text = schema["description"]
+    assert "EVERY detail" in text and "English" in text and "in quotes" in text and "how many" in text
+    assert len(schema["description"]) < 900
+
+
+def test_the_setup_window_offers_both_painters_and_remembers_the_choice(monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from martin.config import Config
+    from martin.setup_dialog import SetupDialog
+    QApplication.instance() or QApplication([])
+    config = Config(str(tmp_path / "c.json"))
+    for mode in ("all", "images"):
+        dlg = SetupDialog(config, mode=mode)
+        keys = [dlg.painter.itemData(i) for i in range(dlg.painter.count())]
+        assert keys == list(models.IMAGE_MODELS) and dlg.painter_key() == "sd-turbo"
+        assert "+2.0 GB" in dlg.painter.itemText(0) and "+6.7 GB" in dlg.painter.itemText(1)
+        assert dlg.about.text().strip() == models.IMAGE_MODELS["sd-turbo"]["about"]
+        dlg.painter.setCurrentIndex(1)
+        assert dlg.painter_key() == Z and "graphics card" in dlg.about.text()
+        assert dlg.painter.isEnabled()
+        dlg._controls(False)
+        assert not dlg.painter.isEnabled()
+        dlg.close()
+    config["image_model"] = Z
+    assert SetupDialog(config, mode="images").painter_key() == Z
