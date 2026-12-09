@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QRadioButton, QVBoxLayout)
 
+from . import winapi
 from .ai import download, models, setup
 
 
@@ -48,6 +49,7 @@ class SetupDialog(QDialog):
         self.vision = QCheckBox()
         self.vision.setChecked(True)
         if mode == "all":
+            total = winapi.memory_status()[1]          # GB of memory in this PC (None when unknown)
             for key, m in models.MODELS.items():
                 have = models.model_installed(key)
                 rb = QRadioButton("%s  (%.1f GB%s)" % (m["label"], m["size_gb"], ", downloaded" if have else ""))
@@ -55,8 +57,12 @@ class SetupDialog(QDialog):
                 rb.setChecked(key == config["model"])
                 self.choice.addButton(rb)
                 lay.addWidget(rb)
-                note = QLabel("     " + m["about"] + " Needs about %d GB of memory." % m["ram_gb"])
-                note.setStyleSheet("color:#666;font-size:11px;")
+                small = total is not None and total < m["ram_gb"] - 1 and not have
+                text = "     " + m["about"] + " Needs about %d GB of memory." % m["ram_gb"]
+                if small:
+                    text += " This PC has %d GB, so it would be very slow or not start." % round(total)
+                note = QLabel(text)
+                note.setStyleSheet("color:%s;font-size:11px;" % ("#b3261e" if small else "#666"))
                 note.setWordWrap(True)
                 lay.addWidget(note)
             lay.addWidget(self.vision)

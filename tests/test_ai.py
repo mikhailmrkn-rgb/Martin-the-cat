@@ -403,3 +403,141 @@ def test_picture_reader_is_found_and_falls_back(aidir, monkeypatch):
     s = server.LocalServer("qwen3.5-4b", use_gpu=False)
     s.ensure_started()
     assert tried == [("cpu", False, True), ("cpu", False, False)] and s.vision is False
+
+
+# ---- the big model and the engine updating itself -----------------------------------------------
+def test_the_big_model_is_listed_last_and_looks_right():
+    keys = list(models.MODELS)
+    big = models.MODELS["qwen4-35b-a3b"]
+    assert keys[-1] == "qwen4-35b-a3b" and keys[0] == models.DEFAULT_MODEL
+    assert big["ram_gb"] >= 24 and big["arch"] == "qwen4exp" and big["ngl"] is None and big["load_timeout"] > 600
+    assert models.quant_for("qwen4-35b-a3b") == "Q4_K_M" and models.quant_for("qwen3.5-4b") == "Q4_K_M"
+    assert models.sampling_for("qwen4-35b-a3b") == models.SAMPLING
+
+
+def test_the_big_model_file_is_found_whole_and_never_in_parts():
+    key = "qwen4-35b-a3b"
+    assert download.pick_model_file(["Qwen4-35B-A3B-UD-Q4_K_M.gguf", "mmproj-F16.gguf"], key) == \
+        "Qwen4-35B-A3B-UD-Q4_K_M.gguf"
+    assert download.pick_model_file(["Qwen4-35B-A3B-Q8_0.gguf", "Qwen4-35B-A3B-Q4_K_M-x.gguf"], key) == \
+        "Qwen4-35B-A3B-Q4_K_M-x.gguf"
+    assert download.pick_model_file(["BF16/Qwen4-35B-A3B-Q4_K_M.gguf", "mmproj-F16.gguf"], key) is None
+    parts = ["Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+             "mmproj-F16.gguf"]
+    assert download.pick_model_file(parts, key) is None
+    with pytest.raises(IOError):
+        download.resolve_model_url(key, parts)
+    # a repo that can't be listed still gives the expected name, and the small models are unaffected
+    assert download.resolve_model_url(key, []).endswith("/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/"
+                                                       "Qwen4-35B-A3B-UD-Q4_K_M.gguf")
+    assert download.resolve_model_url("qwen3.5-4b", ["Qwen3.5-4B-Q4_K_M.gguf"]).endswith("/Qwen3.5-4B-Q4_K_M.gguf")
+
+
+def _launch(monkeypatch, aidir, key, gpu, vision=False):
+    """The command line the server would be started with, without starting anything."""
+    seen = []
+
+    class Proc:
+        def poll(self):
+            return None
+
+    class Up:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    os.makedirs(models.ai_dir(), exist_ok=True)
+    monkeypatch.setattr(models, "server_exe", lambda v: "/x/llama-server")
+    monkeypatch.setattr(server.subprocess, "Popen", lambda cmd, **kw: seen.append(cmd) or Proc())
+    monkeypatch.setattr(server.urllib.request, "urlopen", lambda *a, **k: Up())
+    s = server.LocalServer(key, use_gpu=gpu)
+    s._start("vulkan", gpu, vision)
+    return seen[0]
+
+
+def test_each_model_starts_with_its_own_arguments(aidir, monkeypatch):
+    small = _launch(monkeypatch, aidir, "qwen3.5-4b", True)
+    assert small[small.index("-ngl") + 1] == "99" and "--reasoning" not in small and "--fit-target" not in small
+    big = _launch(monkeypatch, aidir, "qwen4-35b-a3b", True)
+    assert "-ngl" not in big                                  # llama.cpp fits it to the memory by itself
+    assert big[big.index("--reasoning") + 1] == "off" and big[big.index("--fit-target") + 1] == "2048"
+    cpu = _launch(monkeypatch, aidir, "qwen4-35b-a3b", False)
+    assert cpu[cpu.index("-ngl") + 1] == "0"
+    eyes = _launch(monkeypatch, aidir, "qwen4-35b-a3b", True, vision=True)
+    assert eyes[eyes.index("--mmproj") + 1].endswith(os.path.basename(models.mmproj_path("qwen4-35b-a3b")))
+
+
+def test_an_engine_from_an_older_build_is_replaced_by_itself(aidir, monkeypatch):
+    old = os.path.join(models.ai_dir(), "llama-b1234-cpu")
+    os.makedirs(old)
+    with open(os.path.join(old, "llama-server.exe"), "wb") as f:
+        f.write(b"MZ")
+    other = os.path.join(models.ai_dir(), "sd-master-cpu")      # the painter's engine is not touched
+    os.makedirs(other)
+    assert models.old_runtimes() == [old] and models.server_exe("cpu") is None
+    monkeypatch.setattr(models, "model_installed", lambda k: True)
+    monkeypatch.setattr(models, "vision_installed", lambda k: False)
+    fetched, started, said = [], [], []
+
+    def fake_install(variant, progress=None, cancel=None):
+        fetched.append(variant)
+        d = models.runtime_dir(variant)
+        os.makedirs(d)
+        with open(os.path.join(d, "llama-server.exe"), "wb") as f:
+            f.write(b"MZ")
+    monkeypatch.setattr(download, "install_runtime", fake_install)
+    monkeypatch.setattr(server.LocalServer, "_start", lambda self, v, g, vision=False: started.append((v, g)))
+    server.LocalServer("qwen3.5-4b", use_gpu=False).ensure_started(said.append)
+    assert fetched == ["cpu"] and started == [("cpu", False)]       # the kind it had before: no new choice
+    assert "Updating my brain's engine…" in said
+    assert not os.path.exists(old) and os.path.isdir(other)
+    assert models.old_runtimes() == []
+
+
+def test_a_failed_engine_update_says_so(aidir, monkeypatch):
+    monkeypatch.setattr(models, "model_installed", lambda k: True)
+
+    def offline(variant, progress=None, cancel=None):
+        raise OSError("offline")
+    monkeypatch.setattr(download, "install_runtime", offline)
+    with pytest.raises(server.ServerError, match="update my brain's engine"):
+        server.LocalServer("qwen3.5-4b", use_gpu=False).ensure_started()
+
+
+def test_the_graphics_card_engine_falls_back_to_the_plain_one_after_an_update(aidir, monkeypatch):
+    monkeypatch.setattr(models, "model_installed", lambda k: True)
+    monkeypatch.setattr(models, "vision_installed", lambda k: False)
+    fetched, started = [], []
+
+    def fake_install(variant, progress=None, cancel=None):
+        fetched.append(variant)
+        os.makedirs(models.runtime_dir(variant))
+        with open(os.path.join(models.runtime_dir(variant), "llama-server.exe"), "wb") as f:
+            f.write(b"MZ")
+
+    def start(self, variant, gpu, vision=False):
+        started.append(variant)
+        if variant == "vulkan":
+            raise server.ServerError("no Vulkan here")
+    monkeypatch.setattr(download, "install_runtime", fake_install)
+    monkeypatch.setattr(server.LocalServer, "_start", start)
+    monkeypatch.setattr(server.LocalServer, "stop", lambda self: None)
+    s = server.LocalServer("qwen3.5-4b", use_gpu=False)
+    s.ensure_started()
+    assert fetched == ["vulkan", "cpu"] and started == ["vulkan", "cpu"] and s.variant == "cpu"
+
+
+def test_thinking_text_is_counted_but_not_shown():
+    fake = FakeLlama([[{"reasoning_content": "Hmm, let me "}, {"reasoning_content": "think."},
+                       {"content": "Hello!"}]])
+    try:
+        s = make_server(fake)
+        seen = []
+        out, calls = s.chat([{"role": "user", "content": "hi"}], tools.openai_schemas(), on_text=seen.append)
+        assert out == "Hello!" and seen[-1] == "Hello!" and not calls
+        assert s.reasoning_chars == len("Hmm, let me think.")
+    finally:
+        fake.close()

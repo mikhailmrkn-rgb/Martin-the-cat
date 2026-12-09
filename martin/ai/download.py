@@ -75,17 +75,31 @@ def _url(repo, name):
     return "https://huggingface.co/%s/resolve/main/%s" % (repo, urllib.parse.quote(name))
 
 
+SPLIT = re.compile(r"-\d{5}-of-\d{5}\.gguf$", re.I)       # a model cut into parts: only one part would be fetched
+
+
+def pick_model_file(files, key):
+    """The model file to download: the expected name, else a whole (not split) GGUF of the model's quant.
+    None if the repo only has split files."""
+    m = models.MODELS[key]
+    quant = models.quant_for(key).lower()
+    top = [f for f in files if f.lower().endswith(".gguf") and "/" not in f and "mmproj" not in f.lower()
+           and not SPLIT.search(f)]
+    if m["file"] in top:
+        return m["file"]
+    found = sorted((f for f in top if quant in f.lower()), key=len)
+    return found[0] if found else None
+
+
 def resolve_model_url(key, files=None):
     """URL of the model file. Looks the exact file name up in the Hugging Face
     repo (so a renamed file still works); falls back to the expected name."""
     m = models.MODELS[key]
-    name = m["file"]
     files = repo_files(m["repo"]) if files is None else files
-    wanted = [f for f in files if f.endswith(".gguf") and models.QUANT.lower() in f.lower()
-              and "mmproj" not in f.lower() and "/" not in f]
-    if name not in files and wanted:
-        name = sorted(wanted, key=len)[0]
-    return _url(m["repo"], name)
+    name = pick_model_file(files, key)
+    if name is None and any(SPLIT.search(f) for f in files):
+        raise IOError("%s is split into parts in its repository, which Martin can't download yet" % m["label"])
+    return _url(m["repo"], name or m["file"])
 
 
 def pick_mmproj(files):

@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 
-from . import download, imagegen, models, office, setup, tools
+from . import download, gguf_peek, imagegen, models, office, setup, tools
 from .agent import Assistant
 
 FILES = os.path.abspath("ai-selftest-files")
@@ -220,6 +220,37 @@ def check_drawing(check, args, ctx):
     return drawing
 
 
+def _range(url, first, last):
+    with download._open(url, {"Range": "bytes=%d-%d" % (first, last)}, timeout=120) as r:
+        return r.read()
+
+
+def check_header(check, key, url, size_gb):
+    """The model file is what llama.cpp expects (its architecture) and its chat template can switch thinking
+    off. Reads only the first megabytes of the file."""
+    want = models.spec(key, "arch")
+    try:
+        meta = gguf_peek.peek(url, _range)
+    except Exception as e:
+        check("%s: the model file's header can be read" % key, False, True, str(e))
+        return
+    arch = meta.get("general.architecture")
+    check("%s: the model is a '%s' (what llama.cpp expects)" % (key, want), arch == want, True,
+          "architecture=%r name=%r version=%s%s" % (arch, meta.get("general.name"), meta.get("_version"),
+                                                    "" if meta.get("_complete") else " (header cut short)"))
+    template = meta.get("tokenizer.chat_template") or ""
+    print("  chat template of %s: %d characters; reads %s" % (key, len(template), gguf_peek.thinking_switch(template)))
+    for line in template.splitlines():
+        if any(w in line for w in ("enable_thinking", "reasoning_effort", "<think>", "</think>")):
+            print("    | " + line.strip()[:200])
+    check("%s: the chat template has a thinking switch" % key, bool(gguf_peek.thinking_switch(template)), False,
+          "template switches: %s" % (gguf_peek.thinking_switch(template) or "none found"))
+    expect = models.spec(key, "size_gb")
+    if expect and size_gb:
+        check("%s: the file size matches what the dialog says" % key, abs(size_gb - expect) <= 0.15 * expect, False,
+              "%.1f GB real, %.1f GB in the list" % (size_gb, expect))
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):   # Windows consoles default to cp1252: keep Cyrillic printable
         try:
@@ -230,6 +261,7 @@ def main(argv=None):
     ap.add_argument("--model", default=models.DEFAULT_MODEL, choices=sorted(models.MODELS))
     ap.add_argument("--gpu", action="store_true")
     ap.add_argument("--check-models", action="store_true", help="only check that every model can be found")
+    ap.add_argument("--cases", type=int, default=0, help="run only the first N questions (0: all)")
     args = ap.parse_args(argv)
     lines, failed = [], []
 
@@ -242,16 +274,22 @@ def main(argv=None):
 
     for key in sorted(models.MODELS):
         files = download.repo_files(models.MODELS[key]["repo"])
-        for what, url in (("model", download.resolve_model_url(key, files)),
-                          ("picture reader", download.resolve_mmproj_url(key, files))):
+        for what, resolve in (("model", download.resolve_model_url), ("picture reader", download.resolve_mmproj_url)):
+            gb, url = 0, "?"
             try:
+                url = resolve(key, files)
                 with download._open(url, {"Range": "bytes=0-3"}, timeout=30) as r:
                     ok = r.read(4) == b"GGUF"
                     size = (r.headers.get("Content-Range") or "/0").rsplit("/", 1)[-1]
                 detail = "%s (%.2f GB)" % (url, int(size) / 1e9 if size.isdigit() else 0)
+                if what == "model":
+                    gb = int(size) / 2**30 if size.isdigit() else 0
             except Exception as e:
-                ok, detail = False, "%s (%s)" % (url, e)
-            check("%s %s can be downloaded" % (what, key), ok, key == models.DEFAULT_MODEL, detail)
+                ok, detail = False, "%s (%s) files in the repo: %s" % (url, e, files[:12] or "the repo couldn't be listed")
+            check("%s %s can be downloaded" % (what, key), ok,
+                  key in (models.DEFAULT_MODEL, "qwen4-35b-a3b"), detail)
+            if what == "model" and ok and models.spec(key, "arch"):
+                check_header(check, key, url, gb)
     files = download.repo_files(models.IMAGE_MODELS[models.DEFAULT_IMAGE_MODEL]["repo"])
     for what, url, magic in (
             ("drawing engine", models.sd_url("vulkan"), b"PK\x03\x04"),
@@ -285,7 +323,7 @@ def main(argv=None):
     shutil.rmtree(FILES, ignore_errors=True)
     os.makedirs(FILES)
     ctx = RecordingContext()
-    drawing = check_drawing(check, args, ctx)
+    drawing = None if args.cases else check_drawing(check, args, ctx)     # (a short run is only about the chat)
     if drawing is not None:
         ctx.draw_settings = {"image_model": models.DEFAULT_IMAGE_MODEL, "draw_variant": drawing.variant,
                              "use_gpu": args.gpu}
@@ -304,7 +342,7 @@ def main(argv=None):
     settings = {"brain": "local", "model": args.model, "use_gpu": args.gpu, "variant": variant,
                 "cat_name": "Martin", "status": "not running", "sampling": {"temperature": 0.0, "top_k": 1}}
     try:
-        for prompt, attach, ok_fn, required in CASES:
+        for prompt, attach, ok_fn, required in (CASES[:args.cases] if args.cases else CASES):
             assistant.reset()
             ctx.calls.clear()
             done.clear()

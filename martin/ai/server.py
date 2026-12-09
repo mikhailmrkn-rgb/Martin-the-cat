@@ -8,6 +8,7 @@ back). On Windows it is put in a job object, so it can never outlive the app.
 import json
 import logging
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import models
+from . import download, models
 
 log = logging.getLogger(__name__)
 IS_WINDOWS = sys.platform == "win32"
@@ -77,6 +78,7 @@ class LocalServer:
         self.lock = threading.RLock()
         self.log_path = os.path.join(models.ai_dir(), "server.log")
         self.vision = False           # True once it runs with the picture reader
+        self.reasoning_chars = 0      # "thinking" text the model streamed (it should stay 0: thinking is off)
         self.had_eyes = False
 
     @property
@@ -95,24 +97,65 @@ class LocalServer:
                 return
             if not models.model_installed(self.model_key):
                 raise ServerError("The AI model isn't downloaded yet.")
-            tried = []
+            fetched = False
+            if not self._variants():
+                self._fetch_engine(status, self._old_variant())
+                fetched = True
+            tried, attempted = [], set()
             eyes = [True, False] if models.vision_installed(self.model_key) else [False]
             self.had_eyes = eyes[0]      # the picture reader was there when it started
-            for variant in self._variants():
-                for gpu in ([True, False] if self.use_gpu else [False]):
-                    for vision in eyes:   # if it won't start with the picture reader, start without it
-                        try:
-                            if status:
-                                status("Waking up my brain…")
-                            self._start(variant, gpu, vision)
-                            self.variant, self.vision = variant, vision
-                            return
-                        except ServerError as e:
-                            tried.append("%s/%s%s: %s" % (variant, "gpu" if gpu else "cpu",
-                                                          "+vision" if vision else "", e))
-                            log.warning("llama-server failed to start (%s)", tried[-1])
-                            self.stop()
+            for round_ in (1, 2):
+                for variant in self._variants():
+                    for gpu in ([True, False] if self.use_gpu else [False]):
+                        for vision in eyes:   # if it won't start with the picture reader, start without it
+                            if (variant, gpu, vision) in attempted:
+                                continue
+                            attempted.add((variant, gpu, vision))
+                            try:
+                                if status:
+                                    status("Waking up my brain…")
+                                self._start(variant, gpu, vision)
+                                self.variant, self.vision = variant, vision
+                                self._remove_old_engines()
+                                return
+                            except ServerError as e:
+                                tried.append("%s/%s%s: %s" % (variant, "gpu" if gpu else "cpu",
+                                                              "+vision" if vision else "", e))
+                                log.warning("llama-server failed to start (%s)", tried[-1])
+                                self.stop()
+                # the engine we just fetched is the graphics-card one and won't run here: try the plain one
+                if round_ == 1 and fetched and not models.server_exe("cpu"):
+                    self._fetch_engine(status, "cpu")
+                else:
+                    break
             raise ServerError("The AI couldn't start. " + (tried[-1] if tried else "Runtime missing."))
+
+    @staticmethod
+    def _old_variant():
+        """The kind of engine an earlier build of Martin had here ("vulkan" or "cpu"), if any."""
+        for d in models.old_runtimes():
+            for v in models.LLAMA_VARIANTS:
+                if os.path.basename(d).endswith("-" + v):
+                    return v
+        return None
+
+    def _fetch_engine(self, status=None, variant=None):
+        """The engine is named after its build, so an update that moves to a newer build finds the model
+        but not the engine: fetch it now (about 40 MB), without asking the user to set anything up again."""
+        variant = variant or (self.variant if self.variant in models.LLAMA_VARIANTS else "vulkan")
+        if status:
+            status("Updating my brain's engine…")
+        log.info("fetching the %s engine (%s)", variant, models.LLAMA_BUILD)
+        try:
+            download.install_runtime(variant)
+        except Exception as e:
+            raise ServerError("I couldn't update my brain's engine (%s). Check the internet connection." % e)
+
+    @staticmethod
+    def _remove_old_engines():
+        for d in models.old_runtimes():
+            log.info("removing the old engine %s", d)
+            shutil.rmtree(d, ignore_errors=True)
 
     def _variants(self):
         found = [v for v in models.LLAMA_VARIANTS if models.server_exe(v)]
@@ -125,8 +168,13 @@ class LocalServer:
         exe = models.server_exe(variant)
         self.port = _free_port()
         cmd = [exe, "-m", models.model_path(self.model_key), "--jinja",
-               "-c", str(models.CONTEXT_TOKENS), "--host", "127.0.0.1", "--port", str(self.port),
-               "-ngl", "99" if gpu else "0"]
+               "-c", str(models.CONTEXT_TOKENS), "--host", "127.0.0.1", "--port", str(self.port)]
+        layers = models.spec(self.model_key, "ngl", 99)     # None: let llama.cpp fit the model to the memory
+        if not gpu:
+            cmd += ["-ngl", "0"]
+        elif layers is not None:
+            cmd += ["-ngl", str(layers)]
+        cmd += list(models.spec(self.model_key, "args", []))
         if vision:
             cmd += ["--mmproj", models.mmproj_path(self.model_key)]
             if not gpu:
@@ -137,7 +185,7 @@ class LocalServer:
                                      cwd=os.path.dirname(exe), creationflags=flags)
         logf.close()
         self.job = _kill_with_us(self.proc)
-        deadline = time.monotonic() + 240
+        deadline = time.monotonic() + models.spec(self.model_key, "load_timeout", 240)
         while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 raise ServerError("it stopped (%s)" % self._log_tail())
@@ -190,7 +238,7 @@ class LocalServer:
         self.last_used = time.monotonic()
         body = {"messages": messages, "stream": True, "max_tokens": max_tokens,
                 "chat_template_kwargs": {"enable_thinking": False}}
-        body.update(sampling or models.SAMPLING)
+        body.update(sampling or models.sampling_for(self.model_key))
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -220,6 +268,9 @@ class LocalServer:
                     raise ServerError(str(chunk["error"])[:300])
                 for choice in chunk.get("choices", []):
                     delta = choice.get("delta") or {}
+                    thought = delta.get("reasoning_content")
+                    if thought:
+                        self.reasoning_chars += len(thought)
                     piece = delta.get("content")
                     if piece:
                         text += piece

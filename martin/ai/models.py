@@ -11,7 +11,7 @@ import sys
 # llama.cpp build used to run the model (Windows x64 zips from its GitHub releases).
 # The Vulkan build uses any recent NVIDIA/AMD/Intel graphics card and falls back to
 # the CPU; the plain CPU build is the backup if Vulkan won't start at all.
-LLAMA_BUILD = "b12776"
+LLAMA_BUILD = "b13111"    # (b12969 is the first with Qwen4; Windows zips: llama-<build>-bin-win-<variant>-x64.zip)
 LLAMA_URL = "https://github.com/ggml-org/llama.cpp/releases/download/{build}/llama-{build}-bin-win-{variant}-x64.zip"
 LLAMA_VARIANTS = ("vulkan", "cpu")
 
@@ -37,6 +37,25 @@ MODELS = {
         "about": "For older or low-memory PCs. Faster, but makes more mistakes.",
         "mmproj_gb": 0.7,
     },
+    # Qwen4 35B-A3B: a mixture of experts. 35 billion parameters in all, but only 3 billion work on each
+    # word, so it is quick for its size, yet the whole file has to fit in memory (about 21 GB at 4 bits).
+    # llama.cpp fits it to the PC by itself (the layers that don't fit in the graphics card's memory
+    # stay in RAM), so no -ngl is given. The repo and file names are looked up in the repository.
+    "qwen4-35b-a3b": {
+        "label": "Qwen4 35B-A3B - the biggest brain",
+        "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+        "file": "Qwen4-35B-A3B-UD-Q4_K_M.gguf",
+        "quant": "Q4_K_M",
+        "arch": "qwen4exp",                 # what llama.cpp calls it: the file must say this to be loadable
+        "size_gb": 21.5,
+        "ram_gb": 24,
+        "about": "Far smarter than the small ones, and only 3 billion of its 35 billion parameters work at a "
+                 "time. A huge download for a PC with 24 GB of memory or more.",
+        "mmproj_gb": 0.9,
+        "ngl": None,                        # no -ngl: llama.cpp fits the model to the memory it finds
+        "args": ["--reasoning", "off", "--fit-target", "2048"],   # no thinking (slow); keep 2 GB of video memory
+        "load_timeout": 900,                # reading 21 GB from a hard disk takes minutes
+    },
     "qwen3.5-9b": {
         "label": "Qwen3.5 9B - smartest",
         "repo": "unsloth/Qwen3.5-9B-GGUF",
@@ -47,6 +66,7 @@ MODELS = {
         "mmproj_gb": 0.9,
     },
 }
+MODELS["qwen4-35b-a3b"] = MODELS.pop("qwen4-35b-a3b")      # (listed last: it's the heaviest)
 DEFAULT_MODEL = "qwen3.5-4b"
 QUANT = "Q4_K_M"
 # Qwen3.5 models can see pictures: that needs the model's "mmproj" file (its eyes), a
@@ -56,6 +76,18 @@ MMPROJ_FILE = "mmproj-F16.gguf"
 # Qwen's recommended settings for chatting without "thinking" (much faster on a PC).
 SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0}
 CONTEXT_TOKENS = 16384    # room for a picture or a document plus the conversation
+
+
+def spec(key, field, default=None):
+    return MODELS[key].get(field, default)
+
+
+def sampling_for(key):
+    return spec(key, "sampling") or SAMPLING
+
+
+def quant_for(key):
+    return spec(key, "quant", QUANT)
 
 
 def ai_dir():
@@ -123,7 +155,20 @@ def installed_variant(preferred=None):
 
 
 def ready(key, preferred_variant=None):
-    return model_installed(key) and installed_variant(preferred_variant) is not None
+    """The brain can be used: its model is here. If the engine (named after its build) is missing, for
+    instance after an update moved to a newer build, it is downloaded when the brain wakes up."""
+    return model_installed(key)
+
+
+def old_runtimes():
+    """Folders of engines from earlier builds (they are deleted once the current one works)."""
+    root = ai_dir()
+    current = {os.path.basename(runtime_dir(v)) for v in LLAMA_VARIANTS}
+    try:
+        return [os.path.join(root, d) for d in os.listdir(root)
+                if d.startswith("llama-b") and d not in current and os.path.isdir(os.path.join(root, d))]
+    except OSError:
+        return []
 
 
 # ---- drawing -------------------------------------------------------------------------------------
