@@ -352,7 +352,7 @@ class MadeRow(Row):
 class PictureRow(Row):
     """A picture Martin painted: a rounded card with the picture and what it took."""
 
-    MAX_W, MAX_H = 380, 250
+    MAX_W, MAX_H = 380, 230
 
     def __init__(self, text, view_w):
         super().__init__()
@@ -472,7 +472,7 @@ class ChatView(QScrollArea):
         self.content.setObjectName("chatContent")
         self.content.setAutoFillBackground(False)
         self.box = QVBoxLayout(self.content)
-        self.box.setContentsMargins(0, 2, 0, 2)
+        self.box.setContentsMargins(0, 2, 6, 2)      # (a gap beside the scroll bar)
         self.box.setSpacing(self.GAP)
         self.box.addStretch(1)
         self.setWidget(self.content)
@@ -574,7 +574,7 @@ class ChatBox(QWidget):
 
     WIDTH = 480
     MARGIN = 16
-    MAX_LOG = 350
+    MAX_LOG = 400
     VIEW_W = WIDTH - 2 * MARGIN - 8
 
     def __init__(self):
