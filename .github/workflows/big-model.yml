@@ -1,0 +1,44 @@
+name: Try the big model
+
+# Qwen4 35B-A3B for real: a 29-35 GB download that a 16 GB runner can only page through, so this is slow
+# and best-effort. It never gates a release and only runs when started by hand (Actions > Run workflow).
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model key"
+        default: "qwen4-35b-a3b-3bit"
+      cases:
+        description: "How many questions to ask"
+        default: "1"
+
+permissions:
+  contents: read
+
+jobs:
+  big:
+    runs-on: windows-latest
+    timeout-minutes: 170
+    env:
+      MARTIN_AI_DIR: C:\martin-ai
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Memory and disk of this machine
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_ComputerSystem | Select-Object @{n="RAM GB";e={[math]::Round($_.TotalPhysicalMemory/1GB,1)}}
+          Get-PSDrive -PSProvider FileSystem | Select-Object Name, @{n="Free GB";e={[math]::Round($_.Free/1GB,1)}}
+      - name: Install the file libraries
+        run: pip install python-docx openpyxl python-pptx pypdf pillow
+      - name: Load the big model and ask it
+        run: python -m martin.ai.selftest --model ${{ inputs.model }} --cases ${{ inputs.cases }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Martin-big-model-selftest
+          path: |
+            ai-selftest-report.txt
+            C:\martin-ai\server.log

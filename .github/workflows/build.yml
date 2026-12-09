@@ -73,33 +73,6 @@ jobs:
             ai-selftest-files/
             ai-cache/server.log
 
-  # Qwen4 35B-A3B for real: a 21 GB download that a 16 GB runner can only page through, so this is slow and
-  # best-effort. It never gates a release and only runs when started by hand (Actions > Run workflow).
-  big:
-    if: github.event_name == 'workflow_dispatch'
-    needs: test
-    runs-on: windows-latest
-    continue-on-error: true
-    timeout-minutes: 150
-    env:
-      MARTIN_AI_DIR: C:\martin-ai
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install the file libraries
-        run: pip install python-docx openpyxl python-pptx pypdf pillow
-      - name: Load the big model and ask it two things
-        run: python -m martin.ai.selftest --model qwen4-35b-a3b --cases 2
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: Martin-big-model-selftest
-          path: |
-            ai-selftest-report.txt
-            C:\martin-ai\server.log
-
   exe:
     needs: [test, ai]
     runs-on: windows-latest
