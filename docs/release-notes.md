@@ -2,6 +2,14 @@
 
 Windows may say *"Windows protected your PC"* because the .exe isn't code-signed. Click **More info → Run anyway**.
 
+### What's new in 3.1.0
+- **Fixed: clicking a picture in the chat showed a wall of garbled text.** Chat links to your own files are now opened by Windows instead of inside the chat. Pictures and documents open in their usual program, *Show in folder* selects the file in Explorer, and file names with spaces, `%` or `#` work too. Program files (`.exe`, `.bat` …) are never opened from the chat.
+- **A new look.**
+  - The chat is made of proper **message bubbles**: yours on the right, Martin's on the left with his face. Painted pictures and the files Martin makes are cards you can click.
+  - A new chat says hello and offers a few things to try. Martin shows **typing dots** while he thinks. The input is a pill with a round send button, and **↺** starts a new conversation.
+  - **Settings** is tidier, in three tabs (General, Focus, AI). The setup window, the right-click menu, tooltips and the speech bubble share the same warm, dark look.
+  - Long web addresses are shortened in a message, but still open the whole page.
+
 ### What's new in 3.0.0
 - **Martin paints pictures.** Ask *"draw a castle in the clouds"* (in any language) or type `/draw a castle in the clouds`, and Martin paints it right on your PC. Nothing is sent anywhere.
 - **It runs on your graphics card.** The drawing engine uses Vulkan, so it works on NVIDIA, AMD and Intel cards. The label under the picture says which card did the work. If the card can't do it, Martin tries the processor.
