@@ -1,0 +1,36 @@
+name: List a model repository
+
+# Lists the files (and sizes) of Hugging Face repositories, so the app's download names can be checked.
+on:
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: "Repositories, separated by spaces (owner/name)"
+        default: "leejet/Z-Image-Turbo-GGUF"
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - name: List
+        env:
+          REPOS: ${{ inputs.repos }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          for repo in os.environ["REPOS"].split():
+              print("== " + repo, flush=True)
+              try:
+                  url = "https://huggingface.co/api/models/%s/tree/main?recursive=true" % repo
+                  with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ci"}), timeout=60) as r:
+                      entries = json.load(r)
+                  for e in entries:
+                      if e.get("type") == "file":
+                          size = (e.get("lfs") or {}).get("size") or e.get("size") or 0
+                          print("%9.3f GB  %s" % (size / 1e9, e["path"]))
+              except Exception as ex:
+                  print("FAILED:", ex)
+          PY
