@@ -39,10 +39,15 @@ jobs:
         run: pip install python-docx openpyxl python-pptx pypdf pillow
       - name: Load the big model and ask it
         run: python -m martin.ai.selftest --model ${{ inputs.model }} --cases ${{ inputs.cases }}
+      - name: Gather the logs
+        if: always()
+        shell: pwsh
+        run: Copy-Item C:\martin-ai\*.log . -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Martin-big-model-selftest
           path: |
             ai-selftest-report.txt
-            C:\martin-ai\server.log
+            ai-selftest-files/
+            *.log

@@ -165,12 +165,16 @@ def _fetch_all(items, grand, progress, cancel, what):
 
 
 def install_model(key, progress=None, cancel=None):
-    """Downloads the model: one file, or every part of a split model."""
+    """Downloads the model: one file, or every part of a split model. The files are saved under the names
+    Martin looks for, whatever they are called in the repository."""
     if models.model_installed(key):
         return models.model_path(key)
     urls = resolve_model_urls(key)
-    names = models.part_names(urllib.parse.unquote(urls[0].rsplit("/resolve/main/", 1)[-1]))
-    _fetch_all([(u, models._local(n), 100_000_000, b"GGUF") for u, n in zip(urls, names)],
+    dests = models.part_paths(key)
+    if len(urls) != len(dests):
+        raise IOError("%s has %d file(s) in its repository, not the %d that Martin expects" % (
+            models.MODELS[key]["label"], len(urls), len(dests)))
+    _fetch_all([(u, d, 100_000_000, b"GGUF") for u, d in zip(urls, dests)],
                models.MODELS[key]["size_gb"] * 1e9, progress, cancel, "a model")
     return models.model_path(key)
 

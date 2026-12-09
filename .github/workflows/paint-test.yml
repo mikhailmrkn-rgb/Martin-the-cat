@@ -36,6 +36,10 @@ jobs:
       - run: pip install python-docx openpyxl python-pptx pypdf pillow
       - name: Paint
         run: python -m martin.ai.selftest --paint ${{ inputs.model }} --shape ${{ inputs.shape }}
+      - name: Gather the logs
+        if: always()
+        shell: pwsh
+        run: Copy-Item C:\martin-ai\*.log . -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -43,4 +47,4 @@ jobs:
           path: |
             ai-selftest-report.txt
             ai-selftest-files/
-            C:\martin-ai\image-server.log
+            *.log

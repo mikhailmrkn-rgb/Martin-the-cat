@@ -73,7 +73,7 @@ MODELS = {
         "load_timeout": 1200,
     },
     "qwen3.5-9b": {
-        "label": "Qwen3.5 9B - smartest",
+        "label": "Qwen3.5 9B - stronger",
         "repo": "unsloth/Qwen3.5-9B-GGUF",
         "file": "Qwen3.5-9B-Q4_K_M.gguf",
         "size_gb": 5.7,
