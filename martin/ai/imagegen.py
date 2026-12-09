@@ -29,10 +29,15 @@ from .server import IS_WINDOWS, _free_port, _kill_with_us
 log = logging.getLogger(__name__)
 PNG = b"\x89PNG\r\n\x1a\n"
 START_TIMEOUT = 120
-JOB_TIMEOUT = 900            # a first picture on a slow processor includes loading the model
+JOB_TIMEOUT = float(os.environ.get("MARTIN_JOB_TIMEOUT") or 900)   # (a first picture includes loading the model)
 POLL = 0.15
 
 Picture = namedtuple("Picture", "png seed seconds backend device")
+
+
+def needs_gpu(spec):
+    """The painter is too heavy for a processor. (MARTIN_PAINT_ON_CPU lets the tests paint with it anyway.)"""
+    return bool(spec.get("needs_gpu")) and not os.environ.get("MARTIN_PAINT_ON_CPU")
 
 
 class ImageError(Exception):
@@ -210,15 +215,15 @@ class ImageServer:
             if not variants:
                 raise ImageError("The drawing engine isn't downloaded yet.")
             tried = []
-            needs_gpu = models.IMAGE_MODELS[self.model_key].get("needs_gpu")
+            heavy = needs_gpu(models.IMAGE_MODELS[self.model_key])
             for variant in variants:
                 devices = self.list_devices(variant)
                 gpus = [d for d in (devices or []) if is_gpu(d[0])]
                 cpu_only = force_cpu or not self.use_gpu or (devices is not None and not gpus)
-                if needs_gpu and cpu_only:       # (too slow on a processor: a quarter of an hour a picture)
+                if heavy and cpu_only:       # (too slow on a processor: a quarter of an hour a picture)
                     tried.append("%s: no graphics card to use" % variant)
                     continue
-                modes = [True] if cpu_only else ([False] if needs_gpu else [False, True])
+                modes = [True] if cpu_only else ([False] if heavy else [False, True])
                 for cpu in modes:
                     try:
                         if status:
@@ -233,7 +238,7 @@ class ImageServer:
                         tried.append("%s/%s: %s" % (variant, "cpu" if cpu else "gpu", e))
                         log.warning("sd-server failed to start (%s)", tried[-1])
                         self.stop()
-            if needs_gpu:
+            if heavy:
                 raise ImageError("This painter needs a graphics card, and I couldn't use one here (%s)." %
                                  (tried[-1] if tried else "none found"), needs_gpu=True)
             raise ImageError("The drawing engine couldn't start. " + (tried[-1] if tried else ""))

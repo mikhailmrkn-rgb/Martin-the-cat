@@ -7,7 +7,7 @@ import logging
 from collections import namedtuple
 
 from . import download, models
-from .imagegen import ImageError, ImageServer
+from .imagegen import ImageError, ImageServer, is_gpu, needs_gpu
 from .server import LocalServer, ServerError
 
 log = logging.getLogger(__name__)
@@ -67,11 +67,18 @@ def install_images(model_key=models.DEFAULT_IMAGE_MODEL, use_gpu=True, progress=
         say("Downloading the drawing engine…")
         download.install_sd_runtime("vulkan", progress, cancel)
         variant = "vulkan"
+    heavy = needs_gpu(spec)
+    if heavy:       # find out before a big download: it would only be wasted without a card
+        devices = ImageServer(model_key, variant, use_gpu).list_devices(variant)
+        if not use_gpu or (devices is not None and not any(is_gpu(d[0]) for d in devices)):
+            raise ImageError("%s needs a graphics card%s. The quick painter works without one." % (
+                spec["label"].split(" - ")[0], "" if use_gpu else " ('Use my graphics card' is switched off)"),
+                needs_gpu=True)
     if not models.image_model_installed(model_key):
         say("Downloading %s (%.1f GB)…" % (spec["label"].split(" - ")[0], spec["size_gb"]))
         download.install_image_model(model_key, progress, cancel)
     say("Starting the painter for the first time…")
-    for attempt in (variant, "cpu"):
+    for attempt in ((variant,) if heavy else (variant, "cpu")):
         if attempt == "cpu" and not models.sd_server_exe("cpu"):
             say("The graphics-card version didn't start. Downloading the processor version…")
             download.install_sd_runtime("cpu", progress, cancel)
@@ -81,7 +88,7 @@ def install_images(model_key=models.DEFAULT_IMAGE_MODEL, use_gpu=True, progress=
             return Drawing(server.variant or attempt, server.backend, server.device)
         except ImageError as e:
             log.warning("drawing test start failed with %s: %s", attempt, e)
-            if attempt == "cpu":
+            if attempt == "cpu" or heavy:
                 raise
         finally:
             server.stop()

@@ -251,6 +251,53 @@ def check_header(check, key, url, size_gb):
               "%.1f GB real, %.1f GB in the list" % (size_gb, expect))
 
 
+PAINT_PROMPT = ('A photo of a wooden table with exactly three red apples and one blue cup. Next to them is a small '
+                'chalkboard sign that says "FRESH". A gray cat sits on the left side of the table.')
+
+
+def check_paint(check, key, prompt, shape, steps):
+    """Installs one drawing model and paints one real picture with it (on the processor: slow, but it shows
+    whether the engine takes the model's files and what the picture is like)."""
+    t0 = time.monotonic()
+    shutil.rmtree(FILES, ignore_errors=True)
+    os.makedirs(FILES)
+    try:
+        drawing = setup.install_images(key, False, step=lambda t: print(t, flush=True),
+                                      progress=lambda d, t: None)
+        check("%s: installed and starts" % key, True, detail="%s build on the %s, %.0fs" % (
+            drawing.variant, drawing.backend, time.monotonic() - t0))
+    except Exception as e:
+        check("%s: installed and starts" % key, False, detail=str(e))
+        return
+    painter = imagegen.Painter()
+    marks = []
+    try:
+        t = time.monotonic()
+        path, pic = painter.draw(prompt, shape, {"image_model": key, "draw_variant": drawing.variant, "use_gpu": False},
+                                 FILES, steps=steps, seed=3, progress=lambda f, label: marks.append((f, label)))
+        took = time.monotonic() - t
+    except Exception as e:
+        check("%s: paints a picture" % key, False, detail=str(e))
+        print("engine log:", painter.server._log_tail(12) if painter.server else "-", flush=True)
+        painter.shutdown()
+        return
+    try:
+        from PIL import Image, ImageStat
+        with Image.open(path) as im:
+            size, flat = im.size, max(ImageStat.Stat(im.convert("RGB")).stddev)
+            thumb = im.convert("RGB")
+        buf = io.BytesIO()
+        thumb.save(buf, "JPEG", quality=80)
+        print("SHOT paint-%s|%s" % (key, base64.b64encode(buf.getvalue()).decode("ascii")), flush=True)
+        ok, detail = flat > 12, "%.0fs on the %s, size %s, contrast %.0f, bar updates %d" % (
+            took, pic.backend, size, flat, len(marks))
+    except Exception as e:
+        ok, detail = False, repr(e)
+    print("what the engine reported:", painter.server.trace[:40], flush=True)
+    check("%s: paints a real picture" % key, ok, detail=detail)
+    painter.shutdown()
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):   # Windows consoles default to cp1252: keep Cyrillic printable
         try:
@@ -261,6 +308,10 @@ def main(argv=None):
     ap.add_argument("--model", default=models.DEFAULT_MODEL, choices=sorted(models.MODELS))
     ap.add_argument("--gpu", action="store_true")
     ap.add_argument("--check-models", action="store_true", help="only check that every model can be found")
+    ap.add_argument("--paint", choices=sorted(models.IMAGE_MODELS), help="only paint one picture with this drawing model")
+    ap.add_argument("--prompt", default=PAINT_PROMPT)
+    ap.add_argument("--shape", default="512x512")
+    ap.add_argument("--steps", type=int, default=0)
     ap.add_argument("--cases", type=int, default=0, help="run only the first N questions (0: all)")
     args = ap.parse_args(argv)
     lines, failed = [], []
@@ -272,6 +323,9 @@ def main(argv=None):
         if required and not ok:
             failed.append(name)
 
+    if args.paint:
+        check_paint(check, args.paint, args.prompt, args.shape, args.steps or None)
+        return finish(lines, failed)
     for key in sorted(models.MODELS):
         files = download.repo_files(models.MODELS[key]["repo"])
         if models.spec(key, "arch") and key == "qwen4-35b-a3b":       # the new, unproven model: show what the repo has

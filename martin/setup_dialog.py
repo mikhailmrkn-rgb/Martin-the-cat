@@ -9,7 +9,7 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton,
                                QRadioButton, QVBoxLayout)
 
 from . import winapi
@@ -68,18 +68,22 @@ class SetupDialog(QDialog):
             lay.addWidget(self.vision)
             self.choice.buttonToggled.connect(lambda *_: self._vision_label())
             self._vision_label()
-        self.images = QCheckBox()
-        spec = models.IMAGE_MODELS[config["image_model"]]
-        have = models.image_ready(config["image_model"], config["draw_variant"])
-        self.images.setText("Let Martin paint pictures: %s (%s)" % (
-            spec["label"].split(" - ")[0], "downloaded" if have else "+%.1f GB" % spec["size_gb"]))
+        self.images = QCheckBox("Let Martin paint pictures")
         self.images.setChecked(True)
         self.images.setEnabled(mode == "all")
         lay.addWidget(self.images)
-        about = QLabel("     " + spec["about"])
-        about.setStyleSheet("color:#666;font-size:11px;")
-        about.setWordWrap(True)
-        lay.addWidget(about)
+        self.painter = QComboBox()
+        for key, spec in models.IMAGE_MODELS.items():
+            have = models.image_model_installed(key)
+            self.painter.addItem("%s  (%s)" % (spec["label"], "downloaded" if have else "+%.1f GB" % spec["size_gb"]), key)
+        self.painter.setCurrentIndex(max(0, self.painter.findData(config["image_model"])))
+        lay.addWidget(self.painter)
+        self.about = QLabel()
+        self.about.setStyleSheet("color:#666;font-size:11px;")
+        self.about.setWordWrap(True)
+        lay.addWidget(self.about)
+        self.painter.currentIndexChanged.connect(lambda *_: self._painter_label())
+        self._painter_label()
         lay.addWidget(self.gpu)
         self.status = QLabel("")
         self.status.setWordWrap(True)
@@ -123,17 +127,25 @@ class SetupDialog(QDialog):
         self.vision.setText("Let Martin see pictures: photos, screenshots, maths homework (%s)" % (
             "downloaded" if have else "+%.1f GB" % models.MODELS[key]["mmproj_gb"]))
 
+    def painter_key(self):
+        return self.painter.currentData() or self.config["image_model"]
+
+    def _painter_label(self):
+        spec = models.IMAGE_MODELS[self.painter_key()]
+        self.about.setText("     " + spec["about"])
+
     def _controls(self, on):
         for b in self.choice.buttons():
             b.setEnabled(on)
         self.gpu.setEnabled(on)
         self.vision.setEnabled(on and self.mode == "all")
         self.images.setEnabled(on and self.mode == "all")
+        self.painter.setEnabled(on)
         self.go.setEnabled(on)
 
     def start(self):
         key = self.selected()
-        image_key = self.config["image_model"]
+        image_key = self.painter_key()
         do_chat = self.mode == "all"
         vision = do_chat and self.vision.isChecked()
         do_images = self.mode == "images" or self.images.isChecked()
@@ -206,6 +218,7 @@ class SetupDialog(QDialog):
                 "graphics card" if chat == "vulkan" and gpu else "processor",
                 ", and he can see pictures" if models.vision_installed(self.selected()) else ""))
         if draw:
+            c["image_model"] = self.painter_key()
             c["draw_variant"] = draw
             done.append("Martin paints on %s" % where)
         c.save()

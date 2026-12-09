@@ -693,12 +693,15 @@ def _view_image(ctx, path):
     return WithImages("Here is the picture %s." % os.path.basename(full), [full])
 
 
-@tool("generate_image", "Draw a picture from a description, on this PC's graphics card (a few seconds). Use it when "
-      "the user asks you to draw, paint, imagine, generate or make a picture, image, illustration, wallpaper or "
-      "logo. ALWAYS write the prompt in English, even if the user wrote in another language: one detailed "
-      "sentence with the subject, setting, style and light, e.g. 'a ginger cat in a top hat, watercolor painting, "
-      "soft light'. The picture appears in the chat and is saved in Pictures\\Martin Pictures.",
-      {"prompt": {"type": "string", "description": "What to draw, in English."},
+@tool("generate_image", "Draw a picture from a description, on this PC's graphics card. Use it when the user asks "
+      "you to draw, paint, imagine, generate or make a picture, image, illustration, wallpaper or logo. ALWAYS "
+      "write the prompt in English, even if the user wrote another language. Describe the whole picture in two to "
+      "four plain sentences and keep EVERY detail asked for: how many of each thing, colours, where things are, "
+      "and any words to show, in quotes exactly as given. Never drop or change what they asked for; add only "
+      "style and light if none was given. E.g. 'A photo of a wooden table with exactly three red apples and a blue "
+      "cup. A small chalkboard sign saying \"FRESH\" stands beside them. A gray cat sits on the left. Soft window "
+      "light.' The picture appears in the chat.",
+      {"prompt": {"type": "string", "description": "The full description, in English, with every detail given."},
        "shape": {"type": "string", "enum": ["square", "wide", "tall"],
                  "description": "square (default), wide (landscape) or tall (portrait)."}},
       ["prompt"])
