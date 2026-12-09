@@ -123,10 +123,13 @@ class SelfTest:
         a = self.app
         try:
             from .ai import imagegen
-            bar = imagegen.Progress()
-            v1, _ = bar.update({"stage": "sampling", "completed": 0, "total": 1}, 0.0)
-            v2, label = bar.update({"stage": "sampling", "completed": 0, "total": 1}, 2.0)
-            ok = 0 < v1 < v2 < 1 and label.startswith("Painting") and imagegen.size_for("wide") == (768, 512)
+            bar = imagegen.Progress(10.0)                  # a picture planned to take 10 s
+            v1, _ = bar.update({"stage": "executing"}, 0.0)
+            v2, _ = bar.update({"stage": "executing"}, 2.0)
+            v3, _ = bar.update({"stage": "executing"}, 5.0)
+            _, label = imagegen.Progress().update({"stage": "sampling", "completed": 0, "total": 1}, 0.0)
+            ok = 0 <= v1 < v2 < v3 < 1 and label == "Painting… step 1 of 1" and \
+                imagegen.size_for("wide") == (768, 512)
             from PySide6.QtGui import QColor, QImage
             pic = os.path.join(tempfile.mkdtemp(prefix="martin-selftest-"), "Martin test - picture.png")
             img = QImage(64, 64, QImage.Format_RGB32)
@@ -139,7 +142,7 @@ class SelfTest:
             has_img = "<img" in a.chat.log.toHtml()
             a.chat.set_progress(None)
             ok = ok and shown and has_img and not a.chat.progress.isVisible()
-            detail = "progress %.2f -> %.2f, bar shown=%s, picture shown=%s" % (v1, v2, shown, has_img)
+            detail = "progress %.2f -> %.2f -> %.2f, bar shown=%s, picture shown=%s" % (v1, v2, v3, shown, has_img)
         except Exception as e:
             ok, detail = False, repr(e)
         self.check("drawing code, progress bar and picture view work", ok, detail=detail)

@@ -106,7 +106,7 @@ def test_the_server_can_pull_the_bar_forward():
     bar = imagegen.Progress(100.0)                                   # plans for a long time...
     assert bar.update({"stage": "preparing"}, 0.0)[0] < 0.1
     v, label = bar.update({"stage": "vae_decode"}, 1.0)              # ...but the server is nearly done
-    assert v >= 0.9 and label == "Adding the colours…"
+    assert v >= 0.85 and label == "Adding the colours…"
 
 
 def test_unknown_stages_are_shown_by_name_and_do_not_limit_the_bar():

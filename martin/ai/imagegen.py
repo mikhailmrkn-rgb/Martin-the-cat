@@ -49,12 +49,12 @@ class ImageError(Exception):
 # and snaps forward when the server is further along. Stages it doesn't know don't limit it.
 # stage: (floor, ceiling) of the bar while that stage is the current one
 SPANS = {
+    # seen from the real engine: waiting, loading (in parts, each counted) and preparing
     "queued": (0.00, 0.04), "waiting": (0.00, 0.04),
     "preparing": (0.02, 0.36), "loading": (0.02, 0.18),          # (loading comes in several parts, each counted)
-    "conditioning": (0.30, 0.50),
-    "executing": (0.30, 0.97),
-    "sampling": (0.45, 0.90),
-    "tiling": (0.88, 0.97), "vae_encode": (0.88, 0.93), "vae_decode": (0.90, 0.97), "upscaling": (0.90, 0.97),
+    # described in its docs but not seen in my measurement: modest floors, so a surprise can't make the bar jump
+    "conditioning": (0.05, 0.50), "executing": (0.00, 0.97), "sampling": (0.20, 0.90),
+    "tiling": (0.85, 0.97), "vae_encode": (0.85, 0.93), "vae_decode": (0.85, 0.97), "upscaling": (0.85, 0.97),
     "encoding": (0.97, 0.995),
 }
 LABELS = {
