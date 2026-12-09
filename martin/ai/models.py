@@ -257,7 +257,8 @@ IMAGE_MODELS = {
         ],
         "size_gb": 6.7,
         "about": "Follows your description closely: how many things, their colours, where they stand, even words "
-                 "on a sign. 1024 px pictures in about ten seconds on a graphics card; too slow without one.",
+                 "on a sign. Paints 1024 px pictures. It needs a graphics card (how quick it is depends on the "
+                 "card); without one it is far too slow.",
         "steps": 9,
         "max_steps": 16,
         "cfg": 1.0,
@@ -271,8 +272,9 @@ IMAGE_MODELS = {
         "prompt_chars": 1500,
         "needs_gpu": True,                   # on a processor one picture takes a quarter of an hour
         "fallback": "sd-turbo",
-        # seconds for one default-size picture: graphics card (warm, first), processor (warm, first)
-        "seconds": (12.0, 45.0, 900.0, 1100.0),
+        # seconds for one default-size picture, a guess the bar corrects after the first one: graphics card
+        # (warm, first), processor (warm, first; measured: a 512 px picture took 8 minutes on a 4-core CI machine)
+        "seconds": (25.0, 60.0, 1900.0, 2000.0),
     },
 }
 DEFAULT_IMAGE_MODEL = "sd-turbo"

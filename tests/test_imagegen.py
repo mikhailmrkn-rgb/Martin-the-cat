@@ -481,12 +481,13 @@ def test_sizes_and_prompt_length_follow_the_painter():
 
 
 def test_the_bar_plans_for_the_stronger_painter_by_its_own_numbers():
+    warm, cold = models.IMAGE_MODELS[Z]["seconds"][:2]
     gpu = make_server(FakeSD(), key=Z)
     gpu.backend = "gpu"
-    assert gpu.expected_seconds(1024, 1024, 9) == 45.0                  # the first picture also loads the model
+    assert gpu.expected_seconds(1024, 1024, 9) == cold                  # the first picture also loads the model
     gpu.pictures = 1
-    assert gpu.expected_seconds(1024, 1024, 9) == 12.0
-    assert gpu.expected_seconds(512, 512, 9) == 3.0 and gpu.expected_seconds(1024, 1024, 18) == 24.0
+    assert gpu.expected_seconds(1024, 1024, 9) == warm
+    assert gpu.expected_seconds(512, 512, 9) == warm / 4 and gpu.expected_seconds(1024, 1024, 18) == warm * 2
     quick = make_server(FakeSD(), key="sd-turbo")
     quick.backend = "gpu"
     assert quick.expected_seconds(512, 512, 1) == 7.0
