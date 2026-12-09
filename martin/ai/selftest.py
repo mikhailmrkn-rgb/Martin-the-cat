@@ -274,6 +274,11 @@ def main(argv=None):
 
     for key in sorted(models.MODELS):
         files = download.repo_files(models.MODELS[key]["repo"])
+        if models.spec(key, "arch"):       # the new, unproven model: show everything the repo has
+            print("  files of %s:" % models.MODELS[key]["repo"])
+            for name, size in download.repo_tree(models.MODELS[key]["repo"]):
+                if name.lower().endswith(".gguf"):
+                    print("    %9.2f GB  %s" % (size / 2**30, name))
         for what, resolve in (("model", download.resolve_model_url), ("picture reader", download.resolve_mmproj_url)):
             gb, url = 0, "?"
             try:

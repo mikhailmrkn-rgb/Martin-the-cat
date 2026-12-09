@@ -71,6 +71,16 @@ def repo_files(repo):
         return []
 
 
+def repo_tree(repo):
+    """[(file name, size in bytes)] of a Hugging Face repo, folders included ([] if it can't be reached)."""
+    try:
+        with _open("https://huggingface.co/api/models/%s/tree/main?recursive=true" % repo, timeout=30) as r:
+            return [(e["path"], (e.get("lfs") or {}).get("size") or e.get("size") or 0)
+                    for e in json.load(r) if e.get("type") == "file"]
+    except Exception:
+        return []
+
+
 def _url(repo, name):
     return "https://huggingface.co/%s/resolve/main/%s" % (repo, urllib.parse.quote(name))
 

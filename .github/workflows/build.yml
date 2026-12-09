@@ -27,6 +27,22 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: pytest -q tests
 
+  # Quick: every download link (models, engines) still works, and the Qwen4 file is what llama.cpp expects.
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install python-docx openpyxl python-pptx pypdf pillow
+      - run: python -m martin.ai.selftest --check-models
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Martin-links
+          path: ai-selftest-report.txt
+
   # The real AI on a real Windows PC: downloads llama.cpp and the Qwen model (cached between
   # runs), starts it without a graphics card, and checks it answers and calls Martin's tools.
   ai:
