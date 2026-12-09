@@ -5,7 +5,7 @@ Windows may say *"Windows protected your PC"* because the .exe isn't code-signed
 ### What's new in 3.0.0
 - **Martin paints pictures.** Ask *"draw a castle in the clouds"* (in any language) or type `/draw a castle in the clouds`, and Martin paints it right on your PC. Nothing is sent anywhere.
 - **It runs on your graphics card.** The drawing engine uses Vulkan, so it works on NVIDIA, AMD and Intel cards. The label under the picture says which card did the work. If the card can't do it, Martin tries the processor.
-- **It's quick.** One step, 512 px, and the painter stays loaded between pictures, so the next ones come fast. It unloads after 5 quiet minutes to give your graphics memory back. (On a processor alone, a picture takes about half a minute; I tested the painting on a PC without a graphics card, so I can't tell you the exact speed on yours.)
+- **It's quick.** One step, 512 px, and the painter stays loaded between pictures, so the next ones come fast. It unloads after 5 quiet minutes to give your graphics memory back. (On a processor alone, a picture takes about a minute; I tested the painting on a PC without a graphics card, so I can't tell you the exact speed on yours.)
 - **A progress bar** shows what Martin is doing: waking up the painter, reading your description, painting, adding the colours, saving.
 - Pictures show in the chat (click to open) and are saved in `Pictures\Martin Pictures`.
 - **One-time download of about 2 GB** (the setup window offers it, with its own progress bar). People who use Claude as the brain can install just the painting set: Settings → Drawing → Set up drawing.
