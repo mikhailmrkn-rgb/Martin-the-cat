@@ -1,4 +1,8 @@
-"""The window that downloads and starts Martin's AI brain (one time)."""
+"""The window that downloads and starts Martin's AI brain and painting set (one time each).
+
+mode "all": the chat brain, with an option to add the painting set.
+mode "images": only the painting set (for someone who uses Claude as the brain).
+"""
 
 import shutil
 import threading
@@ -14,47 +18,63 @@ from .ai import download, models, setup
 class _Signals(QObject):
     progress = Signal(float, float)
     step = Signal(str)
-    done = Signal(str, str)     # (variant, error)
+    done = Signal(str, str, str, str)     # (chat engine build, drawing engine build, where it paints, error)
 
 
 class SetupDialog(QDialog):
     finished_ok = Signal()
 
-    def __init__(self, config, icon=None, parent=None):
+    def __init__(self, config, icon=None, parent=None, mode="all"):
         super().__init__(parent)
         self.config = config
+        self.mode = mode
         self.cancel = threading.Event()
         self.worker = None
-        self.setWindowTitle("Set up Martin's AI brain")
+        self.setWindowTitle("Set up Martin's AI brain" if mode == "all" else "Set up Martin's painting set")
         if icon is not None:
             self.setWindowIcon(icon)
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.setMinimumWidth(500)
         lay = QVBoxLayout(self)
-        intro = QLabel("<b>Martin runs a real AI model on this PC.</b><br>It's private (nothing leaves your "
+        intro = QLabel("<b>Martin runs real AI models on this PC.</b><br>They're private (nothing leaves your "
+                       "computer), free, and work offline. They need a one-time download." if mode == "all" else
+                       "<b>Martin paints pictures on your graphics card.</b><br>It's private (nothing leaves your "
                        "computer), free, and works offline. It needs a one-time download.")
         intro.setWordWrap(True)
         lay.addWidget(intro)
         self.choice = QButtonGroup(self)
-        for key, m in models.MODELS.items():
-            have = models.model_installed(key)
-            rb = QRadioButton("%s  (%.1f GB%s)" % (m["label"], m["size_gb"], ", downloaded" if have else ""))
-            rb.setProperty("key", key)
-            rb.setChecked(key == config["model"])
-            self.choice.addButton(rb)
-            lay.addWidget(rb)
-            note = QLabel("     " + m["about"] + " Needs about %d GB of memory." % m["ram_gb"])
-            note.setStyleSheet("color:#666;font-size:11px;")
-            note.setWordWrap(True)
-            lay.addWidget(note)
         self.gpu = QCheckBox("Use my graphics card when it can (much faster)")
         self.gpu.setChecked(config["use_gpu"])
-        lay.addWidget(self.gpu)
         self.vision = QCheckBox()
         self.vision.setChecked(True)
-        lay.addWidget(self.vision)
-        self.choice.buttonToggled.connect(lambda *_: self._vision_label())
-        self._vision_label()
+        if mode == "all":
+            for key, m in models.MODELS.items():
+                have = models.model_installed(key)
+                rb = QRadioButton("%s  (%.1f GB%s)" % (m["label"], m["size_gb"], ", downloaded" if have else ""))
+                rb.setProperty("key", key)
+                rb.setChecked(key == config["model"])
+                self.choice.addButton(rb)
+                lay.addWidget(rb)
+                note = QLabel("     " + m["about"] + " Needs about %d GB of memory." % m["ram_gb"])
+                note.setStyleSheet("color:#666;font-size:11px;")
+                note.setWordWrap(True)
+                lay.addWidget(note)
+            lay.addWidget(self.vision)
+            self.choice.buttonToggled.connect(lambda *_: self._vision_label())
+            self._vision_label()
+        self.images = QCheckBox()
+        spec = models.IMAGE_MODELS[config["image_model"]]
+        have = models.image_ready(config["image_model"], config["draw_variant"])
+        self.images.setText("Let Martin paint pictures: %s (%s)" % (
+            spec["label"].split(" - ")[0], "downloaded" if have else "+%.1f GB" % spec["size_gb"]))
+        self.images.setChecked(True)
+        self.images.setEnabled(mode == "all")
+        lay.addWidget(self.images)
+        about = QLabel("     " + spec["about"])
+        about.setStyleSheet("color:#666;font-size:11px;")
+        about.setWordWrap(True)
+        lay.addWidget(about)
+        lay.addWidget(self.gpu)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
@@ -62,9 +82,11 @@ class SetupDialog(QDialog):
         self.bar.setRange(0, 1000)
         self.bar.hide()
         lay.addWidget(self.bar)
-        credit = QLabel("Model: <a href='https://huggingface.co/Qwen'>Qwen3.5</a> by Alibaba (Apache-2.0), "
-                        "run with <a href='https://github.com/ggml-org/llama.cpp'>llama.cpp</a> (MIT). Files go to "
-                        "%s" % models.ai_dir())
+        credit = QLabel("Chat: <a href='https://huggingface.co/Qwen'>Qwen3.5</a> by Alibaba (Apache-2.0) with "
+                        "<a href='https://github.com/ggml-org/llama.cpp'>llama.cpp</a> (MIT). Pictures: "
+                        "<a href='https://huggingface.co/stabilityai/sd-turbo'>SD-Turbo</a> by Stability AI (see its "
+                        "license) with <a href='https://github.com/leejet/stable-diffusion.cpp'>"
+                        "stable-diffusion.cpp</a> (MIT). Files go to %s" % models.ai_dir())
         credit.setOpenExternalLinks(True)
         credit.setWordWrap(True)
         credit.setStyleSheet("color:#777;font-size:11px;")
@@ -95,34 +117,53 @@ class SetupDialog(QDialog):
         self.vision.setText("Let Martin see pictures: photos, screenshots, maths homework (%s)" % (
             "downloaded" if have else "+%.1f GB" % models.MODELS[key]["mmproj_gb"]))
 
+    def _controls(self, on):
+        for b in self.choice.buttons():
+            b.setEnabled(on)
+        self.gpu.setEnabled(on)
+        self.vision.setEnabled(on and self.mode == "all")
+        self.images.setEnabled(on and self.mode == "all")
+        self.go.setEnabled(on)
+
     def start(self):
         key = self.selected()
-        vision = self.vision.isChecked()
-        need = 0 if models.model_installed(key) else models.MODELS[key]["size_gb"] + 0.3
+        image_key = self.config["image_model"]
+        do_chat = self.mode == "all"
+        vision = do_chat and self.vision.isChecked()
+        do_images = self.mode == "images" or self.images.isChecked()
+        need = 0.0
+        if do_chat and not models.model_installed(key):
+            need += models.MODELS[key]["size_gb"] + 0.3
         if vision and not models.vision_installed(key):
             need += models.MODELS[key]["mmproj_gb"]
+        if do_images and not models.image_model_installed(image_key):
+            need += models.IMAGE_MODELS[image_key]["size_gb"] + 0.2
         free = shutil.disk_usage(models.ai_dir()).free / 1e9
         if free < need + 0.5:
             self.status.setText("Not enough free disk space: %.1f GB needed, %.1f GB free." % (need + 0.5, free))
             return
-        for b in self.choice.buttons():
-            b.setEnabled(False)
-        self.gpu.setEnabled(False)
-        self.vision.setEnabled(False)
-        self.go.setEnabled(False)
+        self._controls(False)
         self.bar.show()
         self.cancel.clear()
         gpu = self.gpu.isChecked()
 
         def run():
             try:
-                variant = setup.install(key, gpu, self.sig.progress.emit, self.sig.step.emit, self.cancel,
-                                        vision=vision)
-                self.sig.done.emit(variant, "")
+                chat = ""
+                if do_chat:
+                    chat = setup.install(key, gpu, self.sig.progress.emit, self.sig.step.emit, self.cancel,
+                                         vision=vision)
+                draw, where = "", ""
+                if do_images:
+                    d = setup.install_images(image_key, gpu, self.sig.progress.emit, self.sig.step.emit, self.cancel)
+                    draw = d.variant
+                    where = ("your " + d.device) if d.backend == "gpu" and d.device else (
+                        "your graphics card" if d.backend == "gpu" else "the processor - slower than a graphics card")
+                self.sig.done.emit(chat, draw, where, "")
             except download.Cancelled:
-                self.sig.done.emit("", "Stopped.")
+                self.sig.done.emit("", "", "", "Stopped.")
             except Exception as e:
-                self.sig.done.emit("", str(e) or e.__class__.__name__)
+                self.sig.done.emit("", "", "", str(e) or e.__class__.__name__)
         self.worker = threading.Thread(target=run, daemon=True)
         self.worker.start()
 
@@ -139,28 +180,31 @@ class SetupDialog(QDialog):
                 self.bar.setFormat("%.0f of %.0f MB · %.1f MB/s · about %d min left" % (
                     done / 1e6, total / 1e6, speed, max(1, round(left / 60))))
 
-    def _done(self, variant, error):
+    def _done(self, chat, draw, where, error):
         self.bar.hide()
         if error:
             self.status.setText("Couldn't finish: %s\nYou can try again - the download continues where it "
                                 "stopped." % error)
-            for b in self.choice.buttons():
-                b.setEnabled(True)
-            self.gpu.setEnabled(True)
-            self.vision.setEnabled(True)
-            self.go.setEnabled(True)
+            self._controls(True)
             self.go.setText("Try again")
             return
         c = self.config
-        c["model"] = self.selected()
-        c["use_gpu"] = self.gpu.isChecked()
-        c["llama_variant"] = variant
-        c["brain"] = "local"
+        gpu = self.gpu.isChecked()
+        c["use_gpu"] = gpu
+        done = []
+        if self.mode == "all":
+            c["model"] = self.selected()
+            c["llama_variant"] = chat
+            c["brain"] = "local"
+            done.append("Martin's brain works (%s)%s" % (
+                "graphics card" if chat == "vulkan" and gpu else "processor",
+                ", and he can see pictures" if models.vision_installed(self.selected()) else ""))
+        if draw:
+            c["draw_variant"] = draw
+            done.append("Martin paints on %s" % where)
         c.save()
-        self.status.setText("Done! Martin's brain works (%s)%s." % (
-            "graphics card" if variant == "vulkan" and self.gpu.isChecked() else "processor",
-            ", and he can see pictures" if models.vision_installed(self.selected()) else ""))
-        self._vision_label()
+        self.status.setText("Done! " + "; ".join(done) + ".")
+        self._vision_label() if self.mode == "all" else None
         self.close_btn.setText("Close")
         self.finished_ok.emit()
 

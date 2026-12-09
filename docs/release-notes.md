@@ -2,6 +2,14 @@
 
 Windows may say *"Windows protected your PC"* because the .exe isn't code-signed. Click **More info → Run anyway**.
 
+### What's new in 3.0.0
+- **Martin paints pictures.** Ask *"draw a castle in the clouds"* (in any language) or type `/draw a castle in the clouds`, and Martin paints it right on your PC. Nothing is sent anywhere.
+- **It runs on your graphics card.** The drawing engine uses Vulkan, so it works on NVIDIA, AMD and Intel cards. The label under the picture says which card did the work. If the card can't do it, Martin tries the processor.
+- **It's quick.** One step, 512 px, and the painter stays loaded between pictures, so the next ones come fast. It unloads after 5 quiet minutes to give your graphics memory back.
+- **A progress bar** shows what Martin is doing: waking up the painter, reading your description, painting, adding the colours, saving.
+- Pictures show in the chat (click to open) and are saved in `Pictures\Martin Pictures`.
+- **One-time download of about 2 GB** (the setup window offers it, with its own progress bar). People who use Claude as the brain can install just the painting set: Settings → Drawing → Set up drawing.
+
 ### What's new in 2.2.0
 - **Watch Martin work.** When you ask Martin to open an app, he runs to the Start button, pounces on it and types the app's name into Start search. When you ask for a website or a search, he jumps up to your browser's address bar and types it in a new tab. While he types, a little keyboard pops up and a paw comes up from the bottom of the screen to press the keys, leaving pawprints. The keyboard switches to Russian letters when Martin types in Russian.
 - **New: "search for …" opens the search in your browser**, so you see the results. Martin still looks things up quietly when he needs facts to answer you.

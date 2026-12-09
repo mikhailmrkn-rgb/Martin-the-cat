@@ -32,6 +32,8 @@ DEFAULTS = {
     "welcomed": False,
     "toy": True,                 # Martin's ball of yarn in the corner of the screen
     "show_actions": True,        # Martin opens apps and web pages by pressing the buttons and typing
+    "image_model": "sd-turbo",   # which drawing model (see ai/models.py)
+    "draw_variant": "",          # drawing engine build that worked here ("vulkan" or "cpu")
 }
 
 

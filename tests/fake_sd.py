@@ -4,8 +4,22 @@ import http.server
 import json
 import threading
 
-# a real 1x1 PNG
-PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg=="
+
+
+def make_png(w=64, h=64, color=(200, 60, 50)):
+    """A valid solid-colour PNG (with a gradient so it isn't perfectly flat)."""
+    import struct
+    import zlib
+    raw = b"".join(b"\x00" + b"".join(bytes((min(255, color[0] + x), color[1], min(255, color[2] + y)))
+                                      for x in range(w)) for y in range(h))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+PNG_B64 = base64.b64encode(make_png()).decode()
 
 
 def stage(name, completed=None, total=None, detail="", pass_=0):

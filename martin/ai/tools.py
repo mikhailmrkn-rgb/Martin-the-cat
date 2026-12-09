@@ -459,6 +459,11 @@ def resolve_path(path):
     return os.path.abspath(os.path.expandvars(os.path.expanduser(p)))
 
 
+def pictures_dir():
+    """Where Martin saves the pictures he paints."""
+    return os.path.join(winapi.known_folder("pictures") or os.path.expanduser("~"), "Martin Pictures")
+
+
 def notes_dir():
     base = winapi.known_folder("documents") or os.path.expanduser("~")
     return os.path.join(base, "Martin Notes")

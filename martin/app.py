@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -20,6 +21,7 @@ from .ai import models as ai_models
 from .ai import office
 from .ai import tools as ai_tools
 from .ai.agent import Assistant
+from .ai.imagegen import ImageError, Painter
 from .config import APP_NAME, Config, app_dir
 from .focus import BREAK, FOCUS, FocusTimer, fmt_clock, fmt_minutes
 from .keyboard import PawKeyboard, PawStamp
@@ -138,6 +140,9 @@ class AppToolContext(ai_tools.ToolContext):
 
     def make_pdf(self, markdown, path):
         return self.app.on_gui(lambda: write_pdf(markdown, path))
+
+    def draw(self, prompt, shape, steps=None, seed=None):
+        return self.app.draw_picture(prompt, shape, steps, seed)
 
     def file_made(self, path):
         self.app.on_gui(lambda: self.app.chat.add_made(path))
@@ -284,6 +289,7 @@ class MartinTheCatApp(QObject):
         self.tool_ctx = AppToolContext(self)
         self.assistant = Assistant(lambda name, args: ai_tools.execute(name, args, self.tool_ctx),
                                    self.bridge.event.emit)
+        self.painter = Painter()
         self.reminders = []
         self._answer = ""
         # streamed text is shown at most every 50 ms; the final answer cancels a pending update
@@ -483,6 +489,7 @@ class MartinTheCatApp(QObject):
             self._minute += 1
             if self._minute % 60 == 0:
                 self.assistant.tick(idle_unload_minutes=20)
+                self.painter.tick(idle_unload_minutes=5)       # gives the graphics memory back
             for w in (self.cat, self.clock, self.toy_win, self.keyboard, self.bubble):
                 if w.isVisible():
                     winapi.make_topmost(int(w.winId()))
@@ -533,20 +540,29 @@ class MartinTheCatApp(QObject):
             return "Claude"
         return ai_models.MODELS[self.config["model"]]["label"].split(" - ")[0] + " · on this PC"
 
-    def open_ai_setup(self):
+    def open_ai_setup(self, mode="all"):
         from .setup_dialog import SetupDialog
         if self._setup_dialog is not None and self._setup_dialog.isVisible():
             self._setup_dialog.raise_()
             self._setup_dialog.activateWindow()
             return
-        self._setup_dialog = SetupDialog(self.config, self.icon)
+        self._setup_dialog = SetupDialog(self.config, self.icon, mode=mode if isinstance(mode, str) else "all")
         self._setup_dialog.finished_ok.connect(self._ai_installed)
         self._setup_dialog.show()
+
+    def open_drawing_setup(self):
+        self.open_ai_setup("images")
 
     def _ai_installed(self):
         self.assistant.reset()
         self.chat.set_ai_state(self.ai_ready(), self._brain_label())
-        self.reply("My brain is ready! Ask me anything, or tell me to do something on your PC. 🐾", 8)
+        draw = "Try: /draw a ginger cat in a top hat 🎨"
+        if self.ai_ready() and self.drawing_ready():
+            self.reply("My brain and my paints are ready! Ask me anything, or tell me to draw something. " + draw, 9)
+        elif self.drawing_ready():
+            self.reply("My paints are ready! " + draw, 8)
+        else:
+            self.reply("My brain is ready! Ask me anything, or tell me to do something on your PC. 🐾", 8)
 
     def _chat_closed(self):
         self._refresh_world()
@@ -598,9 +614,82 @@ class MartinTheCatApp(QObject):
         """Martin can look at pictures (Claude always can; the built-in model needs its picture reader)."""
         return self.config["brain"] == "claude" or ai_models.vision_installed(self.config["model"])
 
+    DRAW_COMMAND = re.compile(r"^/(?:draw|paint|image|img)\s+(.+)$", re.I | re.S)
+
+    def draw_settings(self):
+        cfg = self.config
+        return {"image_model": cfg["image_model"], "draw_variant": cfg["draw_variant"], "use_gpu": cfg["use_gpu"]}
+
+    def drawing_ready(self):
+        return Painter.ready(self.draw_settings())
+
+    def offer_drawing_setup(self):
+        self.reply("I need my painting set first - a one-time download of about %.1f GB, made for your graphics "
+                   "card. Opening the setup…" % ai_models.IMAGE_MODELS[self.config["image_model"]]["size_gb"])
+        QTimer.singleShot(600, self.open_drawing_setup)
+
+    def draw_picture(self, prompt, shape="square", steps=None, seed=None):
+        """Paints a picture (on the worker thread: the progress bar and the picture reach the chat through
+        events). Returns the saved file's path; raises ValueError with a message the AI can pass on."""
+        settings = self.draw_settings()
+        if not Painter.ready(settings):
+            self.on_gui(self.offer_drawing_setup)
+            raise ValueError("drawing isn't set up yet: I opened the setup window for the user, so tell them to "
+                             "click 'Download and start' and then ask again")
+        emit = self.bridge.event.emit
+        try:
+            path, pic = self.painter.draw(prompt, shape, settings, ai_tools.pictures_dir(), steps, seed,
+                                          progress=lambda f, label: emit("progress", (f, label)),
+                                          status=lambda text: emit("status", text))
+        except ImageError as e:
+            raise ValueError("couldn't draw it: %s" % e)
+        finally:
+            emit("progress", None)
+        caption = "%.1f s%s" % (pic.seconds, (" on " + pic.device) if pic.device else " on the processor")
+        self.on_gui(lambda: self._picture_ready(path, caption))
+        return path
+
+    def _picture_ready(self, path, caption):
+        self.chat.add_picture(path, caption)
+        if not self.chat.isVisible():
+            self.say("Your picture is ready! 🎨 Click me to see it.", 6)
+
+    def _draw_command(self, prompt):
+        """'/draw a ginger cat': paints it straight away, without the chat brain (which would only add
+        waiting). Not-English text goes through the brain, because the painter only reads English."""
+        if re.search("[^\x00-\x7f]", prompt) and self.ai_ready():
+            if self.assistant.ask("Draw this picture: " + prompt, self.ai_settings()):
+                self._answer = ""
+                self.chat.start_answer()
+                self.bubble.dismiss()
+            else:
+                self.chat.add_note(brain.say("busy"))
+            return
+        if not self.drawing_ready():
+            self.offer_drawing_setup()
+            return
+        if self.painter.busy:
+            self.chat.add_note(brain.say("busy"))
+            return
+        self._answer = ""
+        self.chat.start_answer()
+        self.bubble.dismiss()
+
+        def work():
+            try:
+                self.draw_picture(prompt)
+                self.bridge.event.emit("done", "Here you go! 🎨")
+            except ValueError as e:
+                self.bridge.event.emit("error", str(e))
+        threading.Thread(target=work, daemon=True).start()
+
     def on_message(self, text, attachments=()):
         attachments = list(attachments or [])
         self.chat.add_user(text, attachments)
+        m = self.DRAW_COMMAND.match(text.strip()) if not attachments else None
+        if m:
+            self._draw_command(m.group(1))
+            return
         if self.ai_ready():
             pictures = [p for p in attachments if p.lower().endswith(tuple(ai_tools.IMAGE_EXT))]
             if pictures and len(pictures) == len(attachments) and not self.can_see():
@@ -640,6 +729,13 @@ class MartinTheCatApp(QObject):
             self._answer_final = False
             if not self._flush_timer.isActive():
                 self._flush_timer.start()
+        elif kind == "progress":
+            if data is None:
+                self.chat.set_progress(None)
+            else:
+                self.chat.set_progress(*data)
+                if not self.chat.isVisible():
+                    self.bubble.say("Painting… %d%%" % round(data[0] * 100), typing=True)
         elif kind == "tool":
             name, args = data
             self.chat.add_tool(self._describe_tool(name, args))
@@ -649,6 +745,7 @@ class MartinTheCatApp(QObject):
             self._flush_answer(final=True)
         elif kind == "error":
             self.chat.set_status("")
+            self.chat.set_progress(None)
             self.reply("Mrrp… " + str(data))
 
     def _flush_answer(self, final=False):
@@ -674,6 +771,7 @@ class MartinTheCatApp(QObject):
                 "computer": "%(action)s", "run_powershell": "running a command", "timer": "timer: %(action)s",
                 "set_reminder": "setting a reminder", "distractions": "updating the chase list", "cat": "%(action)s",
                 "search_in_browser": "searching for “%(query)s”",
+                "generate_image": "painting a picture",
                 "create_file": "making %(name)s.%(file_type)s", "edit_file": "changing %(path)s",
                 "view_image": "looking at %(path)s", "look_at_screen": "looking at the screen"}
         if "path" in args:
@@ -1099,6 +1197,8 @@ class MartinTheCatApp(QObject):
         add("Talk to %s…" % name, self.open_chat)
         if not self.ai_ready():
             add("Set up %s's AI brain…" % name, self.open_ai_setup)
+        if not self.drawing_ready():
+            add("Set up %s's painting set…" % name, self.open_drawing_setup)
         menu.addSeparator()
         if self.timer.running:
             add("Resume" if self.timer.paused else "Pause", self.toggle_pause)
@@ -1150,7 +1250,8 @@ class MartinTheCatApp(QObject):
 
     def open_settings(self):
         from .settings_dialog import SettingsDialog
-        dlg = SettingsDialog(self.config, self.avatar, open_setup=self.open_ai_setup)
+        dlg = SettingsDialog(self.config, self.avatar, open_setup=self.open_ai_setup,
+                             open_drawing=self.open_drawing_setup)
         if dlg.exec():
             dlg.apply()
             self.sim.set_size(self.config["size"])
@@ -1167,6 +1268,7 @@ class MartinTheCatApp(QObject):
     def quit(self):
         self._count_focus(final=False)
         self.assistant.shutdown()
+        self.painter.shutdown()
         self.tray.hide()
         self.qapp.quit()
 

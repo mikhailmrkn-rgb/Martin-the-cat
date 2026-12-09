@@ -507,6 +507,84 @@ ATTACH_FILTER = ("Files Martin can read (*.docx *.xlsx *.pptx *.pdf *.txt *.md *
 MAX_ATTACH = 6
 
 
+class ProgressBar(QWidget):
+    """A slim bar with what's happening on the left and the percentage on the right (while Martin
+    paints). The shown value eases towards the real one, so it glides instead of jumping."""
+
+    HEIGHT = 36
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedHeight(self.HEIGHT)
+        self.value = self.shown = 0.0
+        self.label = ""
+        self._last = time.monotonic()
+        self._phase = 0.0
+        self._timer = QTimer(self, interval=33)
+        self._timer.timeout.connect(self._tick)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def reset(self):
+        self.value = self.shown = 0.0
+        self.label = ""
+
+    def set(self, value, label):
+        self.value, self.label = max(0.0, min(1.0, float(value))), str(label)
+        self.update()
+
+    def showEvent(self, e):
+        self._last = time.monotonic()
+        self._timer.start()
+
+    def hideEvent(self, e):
+        self._timer.stop()
+
+    def _tick(self):
+        now = time.monotonic()
+        dt, self._last = min(0.1, now - self._last), now
+        self.shown += (self.value - self.shown) * min(1.0, dt * 9)
+        if abs(self.value - self.shown) < 0.002:
+            self.shown = self.value
+        self._phase = (self._phase + dt * 0.9) % 1.0
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w = self.width()
+        f = QFont(UI_FONT)
+        f.setPixelSize(12)
+        p.setFont(f)
+        p.setPen(QColor(190, 192, 202))
+        p.drawText(QRectF(0, 0, w - 44, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   QFontMetrics(f).elidedText(self.label, Qt.ElideRight, int(w - 48)))
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor(244, 244, 246))
+        p.drawText(QRectF(w - 44, 0, 44, 18), Qt.AlignRight | Qt.AlignVCenter, "%d%%" % round(self.shown * 100))
+        track = QRectF(0, 23, w, 7)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 30))
+        p.drawRoundedRect(track, 3.5, 3.5)
+        fill = QRectF(0, 23, max(7.0, w * self.shown), 7)
+        g = QLinearGradient(fill.topLeft(), fill.topRight())
+        g.setColorAt(0, QColor(232, 115, 108))          # Martin's yarn colour
+        g.setColorAt(1, QColor(242, 166, 90))
+        p.setBrush(g)
+        p.drawRoundedRect(fill, 3.5, 3.5)
+        if self.shown < 0.999:                           # a soft shine sweeping along the fill
+            x = fill.left() + (fill.width() + 60) * self._phase - 60
+            p.setClipRect(fill)
+            sh = QLinearGradient(QPointF(x, 0), QPointF(x + 60, 0))
+            sh.setColorAt(0, QColor(255, 255, 255, 0))
+            sh.setColorAt(0.5, QColor(255, 255, 255, 90))
+            sh.setColorAt(1, QColor(255, 255, 255, 0))
+            p.setBrush(sh)
+            p.drawRoundedRect(fill, 3.5, 3.5)
+        p.end()
+
+
 class ChatBox(QWidget):
     """The "Ask anything…" box: a short conversation with Martin above the input.
     It grows upwards as the conversation gets longer; Martin sits on top of it.
@@ -571,6 +649,8 @@ class ChatBox(QWidget):
         self.log.setAcceptDrops(False)
         self.log.hide()
         lay.addWidget(self.log)
+        self.progress = ProgressBar()
+        lay.addWidget(self.progress)
         self.chips = QLabel("")
         self.chips.setWordWrap(True)
         self.chips.setTextFormat(Qt.RichText)
@@ -722,6 +802,27 @@ class ChatBox(QWidget):
             self.entries.append(("files", "\n".join(attachments)))
         self._render()
 
+    def set_progress(self, value, label=""):
+        """The progress bar under the conversation (while Martin paints). None hides it."""
+        if value is None:
+            if self.progress.isVisible():
+                self.progress.hide()
+                self._fit()
+            return
+        if not self.progress.isVisible():
+            self.progress.reset()
+            self.progress.show()
+            self._fit()
+        if self.status:
+            self.status = ""             # the bar says what's going on
+            self._render()
+        self.progress.set(value, label)
+
+    def add_picture(self, path, caption=""):
+        """A picture Martin painted, shown in the conversation."""
+        self.entries.append(("picture", path + "\n" + caption))
+        self._render()
+
     def add_made(self, path):
         """A file Martin made or changed: a link that opens it."""
         self.entries.append(("made", path))
@@ -785,6 +886,17 @@ class ChatBox(QWidget):
             elif kind == "files":
                 parts.append("<p style='margin:1px 0 2px 0;color:#9aa0a8;font-size:12px;'>%s</p>" % "<br>".join(
                     _file_html(p, thumb=self.log.thumb) for p in text.split("\n")))
+            elif kind == "picture":
+                path, _, caption = text.partition("\n")
+                pic = self.log.picture(path, 400, 280)
+                url = QUrl.fromLocalFile(path).toString()
+                folder = QUrl.fromLocalFile(os.path.dirname(path)).toString()
+                img = ("<a href='%s'><img src='%s' width='%d' height='%d'></a><br>" % (url, pic[0], pic[1], pic[2])
+                       if pic else "🖼️ ")
+                parts.append("<p style='margin:5px 0 3px 0;'>%s<span style='color:#8e8e96;font-size:11px;'>%s"
+                             "<a style='color:#8ab4f8;' href='%s'>Open</a> · <a style='color:#8ab4f8;' "
+                             "href='%s'>Show in folder</a></span></p>" % (
+                                 img, (html_escape(caption) + " · ") if caption else "", url, folder))
             elif kind == "made":
                 folder = QUrl.fromLocalFile(os.path.dirname(text)).toString()
                 parts.append("<p style='margin:2px 0;font-size:13px;'>%s &nbsp;<a style='color:#8e8e96;"
@@ -808,6 +920,8 @@ class ChatBox(QWidget):
             want = self.base_height + 6 + min(self.MAX_LOG, int(self.log.document().size().height()) + 4)
         if self.chips.isVisible():
             want += self.chips.sizeHint().height() + 6
+        if self.progress.isVisible():
+            want += ProgressBar.HEIGHT + 6
         if want != self.height():
             bottom = self.y() + self.height()
             self.setFixedHeight(want)
@@ -897,6 +1011,22 @@ class _ChatLog(QTextBrowser):
                 self._thumbs[path] = ("thumb:%d" % len(self._thumbs), h, small)
         t = self._thumbs[path]
         return (t[0], t[1]) if t else None
+
+    def picture(self, path, max_w, max_h):
+        """-> (url, width, height) of a picture scaled to fit max_w x max_h (kept for redraws), or None."""
+        key = ("picture", path, max_w, max_h)
+        if key not in self._thumbs:
+            img = QImage(path)
+            if img.isNull():
+                self._thumbs[key] = None
+            else:
+                k = min(max_w / img.width(), max_h / img.height(), 1.0)
+                w, h = max(1, int(img.width() * k)), max(1, int(img.height() * k))
+                small = img if k >= 1.0 else img.scaled(min(img.width(), w * 2), min(img.height(), h * 2),
+                                                        Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                self._thumbs[key] = ("picture:%d" % len(self._thumbs), h, small, w)
+        t = self._thumbs[key]
+        return (t[0], t[3], t[1]) if t else None
 
     def loadResource(self, kind, url):
         for t in self._thumbs.values():

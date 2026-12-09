@@ -11,7 +11,7 @@ from .config import DEFAULT_DISTRACTIONS
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, config, icon_path=None, parent=None, open_setup=None):
+    def __init__(self, config, icon_path=None, parent=None, open_setup=None, open_drawing=None):
         super().__init__(parent)
         self.config = config
         self.setWindowTitle("Martin the Cat - Settings")
@@ -85,7 +85,17 @@ class SettingsDialog(QDialog):
         row.addWidget(setup_btn)
         row.addStretch(1)
         form.addRow("Built-in model", row)
-        self.gpu = QCheckBox("Use the graphics card when it can")
+        spec = models.IMAGE_MODELS[config["image_model"]]
+        have = models.image_ready(config["image_model"], config["draw_variant"])
+        row = QHBoxLayout()
+        row.addWidget(QLabel("%s (%s)" % (spec["label"].split(" - ")[0], "ready" if have else "not downloaded yet")))
+        draw_btn = QPushButton("Set up drawing…")
+        draw_btn.setEnabled(open_drawing is not None)
+        draw_btn.clicked.connect(lambda: (self.reject(), open_drawing()))
+        row.addWidget(draw_btn)
+        row.addStretch(1)
+        form.addRow("Drawing", row)
+        self.gpu = QCheckBox("Use the graphics card when it can (chat and drawing)")
         self.gpu.setChecked(config["use_gpu"])
         form.addRow("", self.gpu)
         self.commands = QCheckBox("Let Martin run PowerShell commands (asks you every time)")

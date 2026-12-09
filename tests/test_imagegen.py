@@ -5,7 +5,7 @@ import types
 
 import pytest
 
-from fake_sd import COMPLETED, FAILED, NORMAL, FakeSD, png_bytes, stage
+from fake_sd import FAILED, NORMAL, FakeSD, png_bytes, stage
 from martin.ai import download, imagegen, models, setup, tools
 
 
@@ -246,8 +246,8 @@ def test_install_images_falls_back_to_the_processor_build(monkeypatch):
     monkeypatch.setattr(download, "install_sd_runtime", lambda v, p=None, c=None: calls.append(("engine", v)))
     monkeypatch.setattr(download, "install_image_model", lambda k, p=None, c=None: calls.append(("model", k)))
     monkeypatch.setattr(models, "image_model_installed", lambda k: bool(calls and ("model", k) in calls))
-    exes = {"vulkan": False, "cpu": False}
-    monkeypatch.setattr(models, "sd_server_exe", lambda v: "/x/sd-server" if (v in [c[1] for c in calls if c[0] == "engine"]) else None)
+    monkeypatch.setattr(models, "sd_server_exe",
+                        lambda v: "/x/sd-server" if v in [c[1] for c in calls if c[0] == "engine"] else None)
     monkeypatch.setattr(models, "installed_sd_variant", lambda p=None: next(
         (v for v in ("vulkan", "cpu") if models.sd_server_exe(v)), None))
 

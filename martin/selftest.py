@@ -109,12 +109,40 @@ class SelfTest:
             self.check("AI can list installed apps", bool(apps) or not winapi.IS_WINDOWS, required=False,
                        detail="%d apps, e.g. %s" % (len(apps), ", ".join(a for a, _ in apps[:4])))
             self.check_documents()
+            self.check_drawing_parts()
             self.check("API key encryption round-trip",
                        winapi.unprotect(winapi.protect("sk-ant-test-123")) == "sk-ant-test-123")
         except Exception as e:
             log.exception("selftest step failed")
             self.check("window checks ran", False, detail=repr(e))
         QTimer.singleShot(200, self.step_chat)
+
+    def check_drawing_parts(self):
+        """The drawing code is inside the .exe and the chat's progress bar and picture view work."""
+        import tempfile
+        a = self.app
+        try:
+            from .ai import imagegen
+            bar = imagegen.Progress()
+            v1, _ = bar.update({"stage": "sampling", "completed": 0, "total": 1}, 0.0)
+            v2, label = bar.update({"stage": "sampling", "completed": 0, "total": 1}, 2.0)
+            ok = 0 < v1 < v2 < 1 and label.startswith("Painting") and imagegen.size_for("wide") == (768, 512)
+            from PySide6.QtGui import QColor, QImage
+            pic = os.path.join(tempfile.mkdtemp(prefix="martin-selftest-"), "Martin test - picture.png")
+            img = QImage(64, 64, QImage.Format_RGB32)
+            img.fill(QColor("#e8736c"))
+            img.save(pic)
+            a.open_chat()
+            a.chat.set_progress(0.4, "Painting… step 1 of 1")
+            shown = a.chat.progress.isVisible()
+            a.chat.add_picture(pic, "0.1 s")
+            has_img = "<img" in a.chat.log.toHtml()
+            a.chat.set_progress(None)
+            ok = ok and shown and has_img and not a.chat.progress.isVisible()
+            detail = "progress %.2f -> %.2f, bar shown=%s, picture shown=%s" % (v1, v2, shown, has_img)
+        except Exception as e:
+            ok, detail = False, repr(e)
+        self.check("drawing code, progress bar and picture view work", ok, detail=detail)
 
     def check_documents(self):
         """Word, Excel, PowerPoint and PDF files can be made and read back (the libraries and

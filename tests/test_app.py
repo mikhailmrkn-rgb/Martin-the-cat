@@ -342,3 +342,124 @@ def test_quick_way_when_turned_off(app, monkeypatch):
     monkeypatch.setattr(tools.subprocess, "Popen", lambda cmd, **k: started.append(cmd))
     assert _run_tool(a, "open_app", {"name": "spotify"}) == "Opened Spotify."
     assert started == [["explorer.exe", "shell:AppsFolder\\SpotifyAB.SpotifyMusic!Spotify"]] and state["keys"] == []
+
+
+# ---- drawing --------------------------------------------------------------------------------------------
+def _drawing_app(a, monkeypatch, tmp_path, fake):
+    """The app with a (fake) drawing engine installed."""
+    import types
+    from martin.ai import imagegen, models, tools
+    monkeypatch.setattr(models, "image_ready", lambda key=None, variant=None: True)
+    monkeypatch.setattr(tools, "pictures_dir", lambda: str(tmp_path / "pics"))
+    monkeypatch.setattr(imagegen, "POLL", 0.005)
+    server = imagegen.ImageServer("sd-turbo", None, True)
+    server.port, server.backend, server.device = fake.port, "gpu", "GeForce RTX 3060"
+    server.proc = types.SimpleNamespace(poll=lambda: None)
+    server.ensure_started = lambda status=None, force_cpu=False: None
+    a.painter.server_for = lambda settings: server
+    return server
+
+
+def _pump(a, until, seconds=10):
+    import time as _t
+    end = _t.monotonic() + seconds
+    while not until() and _t.monotonic() < end:
+        a.qapp_.processEvents()
+        _t.sleep(0.01)
+    a.qapp_.processEvents()
+
+
+def test_the_chat_shows_a_progress_bar_and_the_picture(app, monkeypatch, tmp_path):
+    from fake_sd import FakeSD
+    a = app
+    fake = FakeSD()
+    try:
+        _drawing_app(a, monkeypatch, tmp_path, fake)
+        step(a, 1)
+        a.open_chat()
+        a.on_message("/draw a red apple on a table")
+        seen = []
+        _pump(a, lambda: (seen.append((a.chat.progress.isVisible(), a.chat.progress.value, a.chat.progress.label))
+                          or any(k == "picture" for k, _ in a.chat.entries)))
+        pictures = [t for k, t in a.chat.entries if k == "picture"]
+        assert len(pictures) == 1
+        path, _, caption = pictures[0].partition("\n")
+        assert path.startswith(str(tmp_path / "pics")) and open(path, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
+        assert caption.endswith("on GeForce RTX 3060")
+        assert any(v for v, _, _ in seen)                                   # the bar was shown while painting
+        labels = {l for _, _, l in seen if l}
+        assert any(l.startswith("Painting") for l in labels) and any("RTX 3060" in l for l in labels)
+        _pump(a, lambda: a.chat.entries[-1] == ("martin", "Here you go! 🎨"))
+        assert a.chat.entries[-1] == ("martin", "Here you go! 🎨") and not a.chat.progress.isVisible()
+        html = a.chat.log.toHtml()
+        assert "<img" in html and "Show in folder" in html
+        body = fake.submitted()[0]
+        assert body["prompt"] == "a red apple on a table" and body["sample_params"]["sample_steps"] == 1
+    finally:
+        fake.close()
+
+
+def test_progress_events_move_the_bar_and_hide_it(app):
+    a = app
+    step(a, 1)
+    a.open_chat()
+    a._ai_event("progress", (0.42, "Painting… step 1 of 1 · GeForce RTX 3060"))
+    assert a.chat.progress.isVisible() and a.chat.progress.value == 0.42
+    assert a.chat.progress.label.startswith("Painting")
+    img = a.chat.grab().toImage()
+    assert img.width() > 300
+    a.chat.close_box()
+    a._ai_event("progress", (0.7, "Painting…"))            # chat closed: a speech bubble keeps count
+    assert a.bubble.text == "Painting… 70%"
+    a.open_chat()
+    a._ai_event("progress", None)
+    assert not a.chat.progress.isVisible()
+    a._ai_event("error", "couldn't draw it: out of memory")
+    assert not a.chat.progress.isVisible() and "out of memory" in a.chat.entries[-1][1]
+
+
+def test_drawing_before_the_painting_set_is_installed_offers_the_setup(app, monkeypatch):
+    from martin.ai import models
+    a = app
+    monkeypatch.setattr(models, "image_ready", lambda key=None, variant=None: False)
+    opened = []
+    monkeypatch.setattr(a, "open_drawing_setup", lambda: opened.append(1))
+    step(a, 1)
+    a.open_chat()
+    a.on_message("/draw a cat")
+    _pump(a, lambda: opened, seconds=3)
+    assert opened and "painting set" in a.chat.entries[-1][1] and "GB" in a.chat.entries[-1][1]
+    assert not any(k == "picture" for k, _ in a.chat.entries)
+
+
+def test_other_languages_go_through_the_brain_to_be_translated(app, monkeypatch):
+    a = app
+    asked = []
+    monkeypatch.setattr(a, "ai_ready", lambda: True)
+    monkeypatch.setattr(a.assistant, "ask", lambda text, settings, attachments=(): asked.append(text) or True)
+    step(a, 1)
+    a.open_chat()
+    a.on_message("/draw рыжий кот в шляпе")
+    assert asked == ["Draw this picture: рыжий кот в шляпе"]
+
+
+def test_the_chat_brain_can_draw_through_the_tool(app, monkeypatch, tmp_path):
+    import threading
+    from fake_sd import FakeSD
+    from martin.ai import tools
+    a = app
+    fake = FakeSD()
+    try:
+        _drawing_app(a, monkeypatch, tmp_path, fake)
+        step(a, 1)
+        a.open_chat()
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=tools.execute(
+            "generate_image", {"prompt": "a ginger cat in a top hat", "shape": "wide"}, a.tool_ctx)))
+        t.start()
+        _pump(a, lambda: not t.is_alive() and any(k == "picture" for k, _ in a.chat.entries))
+        assert out["r"].startswith("Drew the picture and saved it as ") and str(tmp_path / "pics") in out["r"]
+        assert (fake.submitted()[0]["width"], fake.submitted()[0]["height"]) == (768, 512)
+        assert not a.chat.progress.isVisible()
+    finally:
+        fake.close()
