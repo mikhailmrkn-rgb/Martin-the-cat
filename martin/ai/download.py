@@ -128,13 +128,10 @@ def install_mmproj(key, progress=None, cancel=None):
     return dest
 
 
-def install_runtime(variant, progress=None, cancel=None):
-    if models.server_exe(variant):
-        return models.server_exe(variant)
-    url = models.LLAMA_URL.format(build=models.LLAMA_BUILD, variant=variant)
+def _install_zip(url, target, progress, cancel):
+    """Downloads a zip and unpacks it into `target` (replacing it), staying inside the folder."""
     zpath = os.path.join(models.ai_dir(), os.path.basename(urllib.parse.urlparse(url).path))
     fetch(url, zpath, progress, cancel)
-    target = models.runtime_dir(variant)
     tmp = target + ".tmp"
     shutil.rmtree(tmp, ignore_errors=True)
     with zipfile.ZipFile(zpath) as z:
@@ -145,7 +142,55 @@ def install_runtime(variant, progress=None, cancel=None):
     shutil.rmtree(target, ignore_errors=True)
     os.replace(tmp, target)
     os.remove(zpath)
+
+
+def install_runtime(variant, progress=None, cancel=None):
+    if models.server_exe(variant):
+        return models.server_exe(variant)
+    _install_zip(models.LLAMA_URL.format(build=models.LLAMA_BUILD, variant=variant), models.runtime_dir(variant),
+                 progress, cancel)
     exe = models.server_exe(variant)
     if not exe:
         raise IOError("llama-server wasn't in the runtime download")
+    return exe
+
+
+# ---- drawing ------------------------------------------------------------------------------------
+def pick_image_file(files, spec):
+    """The model file to download: the expected name, else a top-level q8_0 GGUF, else an f16 one."""
+    top = [f for f in files if f.lower().endswith(".gguf") and "/" not in f]
+    if spec["file"] in top:
+        return spec["file"]
+    for key in ("q8_0", "f16"):
+        found = sorted((f for f in top if key in f.lower()), key=len)
+        if found:
+            return found[0]
+    return spec["file"]
+
+
+def resolve_image_url(key, files=None):
+    spec = models.IMAGE_MODELS[key]
+    files = repo_files(spec["repo"]) if files is None else files
+    return _url(spec["repo"], pick_image_file(files, spec))
+
+
+def install_image_model(key, progress=None, cancel=None):
+    dest = models.image_model_path(key)
+    if models.image_model_installed(key):
+        return dest
+    fetch(resolve_image_url(key), dest, progress, cancel)
+    with open(dest, "rb") as f:
+        if f.read(4) != b"GGUF":
+            os.remove(dest)
+            raise IOError("the downloaded file isn't a drawing model - try again")
+    return dest
+
+
+def install_sd_runtime(variant, progress=None, cancel=None):
+    if models.sd_server_exe(variant):
+        return models.sd_server_exe(variant)
+    _install_zip(models.sd_url(variant), models.sd_runtime_dir(variant), progress, cancel)
+    exe = models.sd_server_exe(variant)
+    if not exe:
+        raise IOError("sd-server wasn't in the drawing engine download")
     return exe

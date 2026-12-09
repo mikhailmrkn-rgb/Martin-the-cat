@@ -9,7 +9,9 @@ release.
 """
 
 import argparse
+import base64
 import glob
+import io
 import json
 import os
 import re
@@ -18,7 +20,7 @@ import sys
 import threading
 import time
 
-from . import download, models, office, setup, tools
+from . import download, imagegen, models, office, setup, tools
 from .agent import Assistant
 
 FILES = os.path.abspath("ai-selftest-files")
@@ -26,10 +28,17 @@ FILES = os.path.abspath("ai-selftest-files")
 
 class RecordingContext(tools.ToolContext):
     dry_run = True
-    real_tools = ("create_file", "edit_file")
+    real_tools = ("create_file", "edit_file", "generate_image")
 
     def __init__(self):
         self.calls = []
+        self.painter = imagegen.Painter()
+        self.draw_settings = {}
+
+    def draw(self, prompt, shape, steps=None, seed=None):
+        path, pic = self.painter.draw(prompt, shape, self.draw_settings, FILES, steps, seed)
+        self.calls.append(("drew", {"path": path}))
+        return path
 
     def files_folder(self):
         return FILES
@@ -115,6 +124,14 @@ def made_slides(answer, calls):
     return any(len(Presentation(p).slides) >= 3 for p in new_files("pptx"))
 
 
+def drew_picture(answer, calls):
+    """The chat brain turned a Russian request into an English drawing prompt and the engine drew it."""
+    asked = [a for n, a in calls if n == "generate_image"]
+    prompt = str(asked[0].get("prompt", "")) if asked else ""
+    return bool(asked) and any(n == "drew" for n, _ in calls) and bool(re.search("[a-z]{3}", prompt)) and \
+        not re.search("[а-яё]", prompt, re.I)
+
+
 def answered_both(answer, calls):
     a = answer.replace(" ", "")
     return "42" in a and "72" in a
@@ -134,7 +151,61 @@ CASES = [  # (prompt, attachments() -> paths or None, check(answer, calls) -> bo
     ("Make a Word document called Shopping list with milk, eggs and bread.", None, made_word_list, True),
     ("In this spreadsheet, change the price of eggs to 4 and add bread for 2.5.", price_list, edited_prices, False),
     ("Make a PowerPoint presentation with 3 slides about why cats are great pets.", None, made_slides, False),
+    ("Нарисуй мне картинку: рыжий кот в шляпе", None, drew_picture, False),
 ]
+
+
+def check_drawing(check, args, ctx):
+    """The real drawing engine: download, start, paint one picture, check it's a real picture."""
+    t0 = time.monotonic()
+    try:
+        drawing = setup.install_images(models.DEFAULT_IMAGE_MODEL, args.gpu, step=lambda t: print(t, flush=True),
+                                      progress=lambda d, t: None)
+        check("drawing engine installed and starts", True,
+              detail="%s build on the %s%s, %.0fs" % (drawing.variant, drawing.backend,
+                                                      (" (%s)" % drawing.device) if drawing.device else "",
+                                                      time.monotonic() - t0))
+    except Exception as e:
+        check("drawing engine installed and starts", False, detail=str(e))
+        return None
+    painter = ctx.painter
+    settings = {"image_model": models.DEFAULT_IMAGE_MODEL, "draw_variant": drawing.variant, "use_gpu": args.gpu}
+    marks = []
+    try:
+        t = time.monotonic()
+        path, pic = painter.draw("a red apple on a wooden table, studio photo", "square", settings, FILES, steps=1,
+                                 seed=7, progress=lambda f, label: marks.append((f, label)))
+        first = time.monotonic() - t
+    except Exception as e:
+        check("draws a picture", False, detail=str(e))
+        painter.shutdown()
+        return drawing
+    try:
+        from PIL import Image, ImageStat
+        with Image.open(path) as im:
+            size, flat = im.size, max(ImageStat.Stat(im.convert("RGB")).stddev)
+            thumb = im.convert("RGB").resize((256, 256))
+        buf = io.BytesIO()
+        thumb.save(buf, "JPEG", quality=55)
+        print("SHOT drawing|%s" % base64.b64encode(buf.getvalue()).decode("ascii"), flush=True)
+        ok = size == (512, 512) and flat > 12
+        detail = "%.1fs on the %s, size %s, contrast %.0f" % (first, pic.backend, size, flat)
+    except Exception as e:
+        ok, detail = False, repr(e)
+    check("draws a real 512x512 picture", ok, detail=detail)
+    fractions = [f for f, _ in marks]
+    check("progress bar is steady", len(marks) >= 3 and fractions == sorted(fractions) and 0 <= min(fractions) and
+          max(fractions) < 1.0 and any("Painting" in label for _, label in marks), required=False,
+          detail="%d updates, %.2f..%.2f, stages: %s" % (len(marks), min(fractions or [0]), max(fractions or [0]),
+                                                         sorted({label.split(" · ")[0] for _, label in marks})))
+    try:   # the engine is warm now: the next picture shows how quick it is
+        t = time.monotonic()
+        painter.draw("a small blue boat on a calm sea", "wide", settings, FILES, steps=1, seed=8)
+        check("the next picture is quicker", True, required=False, detail="%.1fs (the first took %.1fs)" % (
+            time.monotonic() - t, first))
+    except Exception as e:
+        check("the next picture is quicker", False, required=False, detail=str(e))
+    return drawing
 
 
 def main(argv=None):
@@ -169,6 +240,19 @@ def main(argv=None):
             except Exception as e:
                 ok, detail = False, "%s (%s)" % (url, e)
             check("%s %s can be downloaded" % (what, key), ok, key == models.DEFAULT_MODEL, detail)
+    files = download.repo_files(models.IMAGE_MODELS[models.DEFAULT_IMAGE_MODEL]["repo"])
+    for what, url, magic in (
+            ("drawing engine", models.sd_url("vulkan"), b"PK\x03\x04"),
+            ("drawing engine (processor)", models.sd_url("cpu"), b"PK\x03\x04"),
+            ("drawing model", download.resolve_image_url(models.DEFAULT_IMAGE_MODEL, files), b"GGUF")):
+        try:
+            with download._open(url, {"Range": "bytes=0-3"}, timeout=30) as r:
+                ok = r.read(4) == magic
+                size = (r.headers.get("Content-Range") or "/0").rsplit("/", 1)[-1]
+            detail = "%s (%.2f GB)" % (url, int(size) / 1e9 if size.isdigit() else 0)
+        except Exception as e:
+            ok, detail = False, "%s (%s) files in the repo: %s" % (url, e, files[:12])
+        check("%s can be downloaded" % what, ok, True, detail)
     if args.check_models:
         return finish(lines, failed)
 
@@ -188,8 +272,11 @@ def main(argv=None):
     check("picture reader downloaded", models.vision_installed(args.model))
     shutil.rmtree(FILES, ignore_errors=True)
     os.makedirs(FILES)
-
     ctx = RecordingContext()
+    drawing = check_drawing(check, args, ctx)
+    if drawing is not None:
+        ctx.draw_settings = {"image_model": models.DEFAULT_IMAGE_MODEL, "draw_variant": drawing.variant,
+                             "use_gpu": args.gpu}
 
     def executor(name, a):
         ctx.calls.append((name, a))
@@ -231,6 +318,7 @@ def main(argv=None):
                 time.monotonic() - t, json.dumps(calls, ensure_ascii=False)[:300], answer[:240]))
     finally:
         assistant.shutdown()
+        ctx.painter.shutdown()
     return finish(lines, failed)
 
 

@@ -4,7 +4,10 @@ graphics-card build won't run). Used by the setup window and the self-test."""
 
 import logging
 
+from collections import namedtuple
+
 from . import download, models
+from .imagegen import ImageError, ImageServer
 from .server import LocalServer, ServerError
 
 log = logging.getLogger(__name__)
@@ -48,3 +51,38 @@ def install(model_key, use_gpu=True, progress=None, step=None, cancel=None, visi
         finally:
             server.stop()
     raise ServerError("The AI couldn't start on this PC.")
+
+
+Drawing = namedtuple("Drawing", "variant backend device")
+
+
+def install_images(model_key=models.DEFAULT_IMAGE_MODEL, use_gpu=True, progress=None, step=None, cancel=None):
+    """One-time setup of drawing: downloads the drawing engine and its model, then makes sure the
+    engine starts here. Needs nothing else (not the chat brain). Returns a Drawing: the engine build
+    that works ("vulkan" or "cpu"), whether it runs on the "gpu" or the "cpu", and the card's name."""
+    say = step or (lambda text: None)
+    spec = models.IMAGE_MODELS[model_key]
+    variant = models.installed_sd_variant()
+    if variant is None:
+        say("Downloading the drawing engine…")
+        download.install_sd_runtime("vulkan", progress, cancel)
+        variant = "vulkan"
+    if not models.image_model_installed(model_key):
+        say("Downloading %s (%.1f GB)…" % (spec["label"].split(" - ")[0], spec["size_gb"]))
+        download.install_image_model(model_key, progress, cancel)
+    say("Starting the painter for the first time…")
+    for attempt in (variant, "cpu"):
+        if attempt == "cpu" and not models.sd_server_exe("cpu"):
+            say("The graphics-card version didn't start. Downloading the processor version…")
+            download.install_sd_runtime("cpu", progress, cancel)
+        server = ImageServer(model_key, attempt, use_gpu)
+        try:
+            server.ensure_started()
+            return Drawing(server.variant or attempt, server.backend, server.device)
+        except ImageError as e:
+            log.warning("drawing test start failed with %s: %s", attempt, e)
+            if attempt == "cpu":
+                raise
+        finally:
+            server.stop()
+    raise ImageError("The painter couldn't start on this PC.")

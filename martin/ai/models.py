@@ -124,3 +124,77 @@ def installed_variant(preferred=None):
 
 def ready(key, preferred_variant=None):
     return model_installed(key) and installed_variant(preferred_variant) is not None
+
+
+# ---- drawing -------------------------------------------------------------------------------------
+# Pictures are made on this PC too: stable-diffusion.cpp's `sd-server` (the same ggml engine as
+# llama.cpp, so the same graphics-card support: Vulkan runs on NVIDIA, AMD and Intel cards) with
+# SD-Turbo, a small model that paints a picture in one to four steps. The Windows zips are
+# built with every CPU backend inside, so the Vulkan one also runs on the processor
+# (`--backend cpu`).
+SD_BUILD = "master-1213-4e1f8e1"          # release tag; the zips are named after its commit hash
+SD_URL = ("https://github.com/leejet/stable-diffusion.cpp/releases/download/{build}/"
+          "sd-master-{short}-bin-win-{variant}-x64.zip")
+SD_VARIANTS = ("vulkan", "cpu")
+
+IMAGE_MODELS = {
+    "sd-turbo": {
+        "label": "SD-Turbo - fast pictures",
+        "repo": "Green-Sky/SD-Turbo-GGUF",
+        "file": "sd_turbo-f16-q8_0.gguf",
+        "size_gb": 2.0,
+        "about": "Paints a 512 px picture in a second or two on a graphics card. English descriptions only.",
+        "steps": 1,                      # SD-Turbo is made for 1 step; more adds time for little gain
+        "max_steps": 4,
+        "cfg": 1.0,                      # higher guidance burns its pictures
+        "sampler": "euler",
+        "scheduler": "discrete",
+    },
+}
+DEFAULT_IMAGE_MODEL = "sd-turbo"
+SHAPES = {"square": (512, 512), "wide": (768, 512), "tall": (512, 768)}   # multiples of 64, near 512 px
+
+
+def sd_runtime_dir(variant):
+    return os.path.join(ai_dir(), "sd-%s-%s" % (SD_BUILD, variant))
+
+
+def sd_url(variant):
+    return SD_URL.format(build=SD_BUILD, short=SD_BUILD.rsplit("-", 1)[-1], variant=variant)
+
+
+def sd_server_exe(variant):
+    """Path of sd-server(.exe) inside an unpacked drawing engine, or None."""
+    root = sd_runtime_dir(variant)
+    if not os.path.isdir(root):
+        return None
+    for dirpath, _, files in os.walk(root):
+        for name in files:
+            if name.lower() in ("sd-server.exe", "sd-server"):
+                return os.path.join(dirpath, name)
+    return None
+
+
+def image_model_path(key):
+    return os.path.join(ai_dir(), "models", IMAGE_MODELS[key]["file"])
+
+
+def image_model_installed(key):
+    path = image_model_path(key)
+    if not os.path.isfile(path) or os.path.getsize(path) < 100_000_000:
+        return False
+    with open(path, "rb") as f:
+        return f.read(4) == b"GGUF"
+
+
+def installed_sd_variant(preferred=None):
+    order = [preferred] if preferred in SD_VARIANTS else []
+    order += [v for v in SD_VARIANTS if v not in order]
+    for v in order:
+        if sd_server_exe(v):
+            return v
+    return None
+
+
+def image_ready(key=DEFAULT_IMAGE_MODEL, preferred_variant=None):
+    return image_model_installed(key) and installed_sd_variant(preferred_variant) is not None

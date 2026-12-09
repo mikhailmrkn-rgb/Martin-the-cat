@@ -84,6 +84,9 @@ class ToolContext:
     def file_made(self, path):            # tells the app (it shows a link in the chat)
         pass
 
+    def draw(self, prompt, shape, steps=None, seed=None):   # paints a picture here, shows it in the chat and
+        raise ValueError("drawing needs the app")           # returns the saved file's path
+
     def show(self, kind, text):           # Martin presses the buttons and types it himself (see show.py);
         return None                       # returns what he did, or None: do it the quick way
 
@@ -683,6 +686,20 @@ def _view_image(ctx, path):
     if os.path.splitext(full)[1].lower() not in IMAGE_EXT:
         return "error: that's not a picture - use read_file"
     return WithImages("Here is the picture %s." % os.path.basename(full), [full])
+
+
+@tool("generate_image", "Draw a picture from a description, on this PC's graphics card (a few seconds). Use it when "
+      "the user asks you to draw, paint, imagine, generate or make a picture, image, illustration, wallpaper or "
+      "logo. ALWAYS write the prompt in English, even if the user wrote in another language: one detailed "
+      "sentence with the subject, setting, style and light, e.g. 'a ginger cat in a top hat, watercolor painting, "
+      "soft light'. The picture appears in the chat and is saved in Pictures\\Martin Pictures.",
+      {"prompt": {"type": "string", "description": "What to draw, in English."},
+       "shape": {"type": "string", "enum": ["square", "wide", "tall"],
+                 "description": "square (default), wide (landscape) or tall (portrait)."}},
+      ["prompt"])
+def _generate_image(ctx, prompt, shape="square"):
+    path = ctx.draw(str(prompt), shape)
+    return "Drew the picture and saved it as %s. It is shown in the chat." % path
 
 
 @tool("look_at_screen", "Look at what's on the screen right now, to read it, describe it or help with it.",
