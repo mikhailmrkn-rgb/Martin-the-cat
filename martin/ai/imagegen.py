@@ -42,63 +42,65 @@ class ImageError(Exception):
 
 
 # ---- the progress bar ------------------------------------------------------------------------------
-# A picture goes through stages. Each gets a fixed share of the bar (start, end, how long it
-# roughly takes in seconds, for easing). With one step, "sampling" jumps from 0 to 100% at once, and
-# most of the time goes into loading the model (the first picture), reading the prompt and
-# decoding, so counting steps alone would leave the bar stuck, then jump.
+# The server reports stages (loading the model, preparing, sampling, decoding, encoding), but not
+# all of them show up every time and with one step "sampling" jumps from 0 to 100% at once. So the
+# bar runs on time (how long the last picture of this size took, which it learns) and the server's
+# stage reports act as a floor and a ceiling for it: it never claims more than the server says,
+# and snaps forward when the server is further along. Stages it doesn't know don't limit it.
+# stage: (floor, ceiling) of the bar while that stage is the current one
 SPANS = {
-    "queued": (0.00, 0.02, 2.0), "waiting": (0.00, 0.02, 2.0),
-    "preparing": (0.02, 0.30, 8.0),
-    "conditioning": (0.30, 0.40, 2.0),
-    "sampling": (0.40, 0.88, 3.0),
-    "vae_encode": (0.88, 0.91, 1.5), "upscaling": (0.88, 0.95, 3.0),
-    "vae_decode": (0.91, 0.97, 2.0),
-    "adetailer": (0.88, 0.96, 3.0),
-    "encoding": (0.97, 0.995, 1.0),
+    "queued": (0.00, 0.04), "waiting": (0.00, 0.04),
+    "preparing": (0.02, 0.36), "loading": (0.02, 0.36),
+    "conditioning": (0.30, 0.50),
+    "executing": (0.30, 0.97),
+    "sampling": (0.45, 0.90),
+    "tiling": (0.88, 0.97), "vae_encode": (0.88, 0.93), "vae_decode": (0.90, 0.97), "upscaling": (0.90, 0.97),
+    "encoding": (0.97, 0.995),
 }
 LABELS = {
     "queued": "Waiting for my turn…", "waiting": "Waiting for my turn…",
-    "preparing": "Waking up the painter…",
-    "conditioning": "Reading your description…",
-    "sampling": "Painting…",
-    "vae_encode": "Adding the colours…", "vae_decode": "Adding the colours…",
-    "upscaling": "Making it sharper…",
-    "encoding": "Finishing the picture…",
+    "preparing": "Waking up the painter…", "loading": "Waking up the painter…",
+    "conditioning": "Reading your description…", "executing": "Painting…", "sampling": "Painting…",
+    "tiling": "Adding the colours…", "vae_encode": "Adding the colours…", "vae_decode": "Adding the colours…",
+    "upscaling": "Making it sharper…", "encoding": "Finishing the picture…",
 }
 
 
 class Progress:
     """Turns the server's job progress into one steady number between 0 and 1 and a short label.
-    It only ever moves forward (stages can repeat), and shows unknown stages by their name."""
+    `expected` is how many seconds the picture should take. The value only moves forward."""
 
-    def __init__(self):
+    def __init__(self, expected=10.0):
+        self.expected = max(1.0, float(expected))
         self.value = 0.0
-        self._key = None
-        self._since = 0.0
-        self._count = None
+        self._t0 = None
+
+    def timed(self, t):
+        """Where the bar would be after t seconds: steady until the expected time, then slowly creeping."""
+        if t <= self.expected:
+            return 0.92 * t / self.expected
+        return 0.92 + 0.07 * (1 - math.exp(-(t - self.expected) / (0.5 * self.expected)))
 
     def update(self, p, now):
+        if self._t0 is None:
+            self._t0 = now
         stage = p.get("stage") or "queued"
         completed, total = p.get("completed"), p.get("total")
-        key = (stage, p.get("detail"), p.get("pass"))
-        if key != self._key:
-            self._key, self._since, self._count = key, now, completed
-        elif completed != self._count:            # a step finished: the clock for the next one restarts
-            self._count, self._since = completed, now
         label = LABELS.get(stage) or stage.replace("_", " ").capitalize() + "…"
+        v = self.timed(now - self._t0)
         span = SPANS.get(stage)
-        if span is None:
-            return self.value, label
-        lo, hi, tau = span
-        ease = 0.9 * (1 - math.exp(-max(0.0, now - self._since) / tau))    # moves, but never reaches the end
-        if total:
-            done = max(0, min(int(completed or 0), int(total)))
-            f = min(0.99, (done + ease) / total)
-            if stage == "sampling":
-                label = "Painting… step %d of %d" % (min(done + 1, int(total)), int(total))
-        else:
-            f = ease
-        self.value = max(self.value, lo + (hi - lo) * f)
+        if span is not None:
+            lo, hi = span
+            floor = lo
+            if total:
+                done = max(0, min(int(completed or 0), int(total)))
+                floor = lo + (hi - lo) * done / total
+                if stage == "sampling":
+                    label = "Painting… step %d of %d" % (min(done + 1, int(total)), int(total))
+                elif stage in ("loading", "preparing"):
+                    label = "Waking up the painter… %d%%" % round(100.0 * done / total)
+            v = max(floor, min(v, hi))
+        self.value = max(self.value, min(v, 0.995))
         return self.value, label
 
 
@@ -137,6 +139,9 @@ class ImageServer:
         self.backend = ""          # "gpu" or "cpu": what it runs on now
         self.device = ""           # the graphics card in use ("" on the processor)
         self.devices = None        # [(name, description)] found by the engine
+        self.history = {}          # (width, height, steps, backend) -> seconds the last warm picture took
+        self.trace = []            # the last job's progress reports: (seconds, stage, detail, completed, total)
+        self.pictures = 0          # pictures this engine process has painted (the first one loads the model)
         self.last_used = time.monotonic()
         self.lock = threading.RLock()
         self.log_path = os.path.join(models.ai_dir(), "image-server.log")
@@ -254,6 +259,7 @@ class ImageServer:
                 ctypes.windll.kernel32.CloseHandle(self.job)
             self.job = None
             self.backend = self.device = ""
+            self.pictures = 0
 
     def stop_if_idle(self, idle_seconds):
         if self.running() and time.monotonic() - self.last_used > idle_seconds:
@@ -297,6 +303,15 @@ class ImageServer:
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise ImageError("the drawing engine stopped answering (%s)" % (self._log_tail() or e))
 
+    def expected_seconds(self, width, height, steps):
+        """How long the bar should plan for: what the last picture of this size took on this engine, else a
+        guess (graphics card or processor, the first picture also loads the model)."""
+        known = self.history.get((width, height, steps, self.backend))
+        if known:
+            return known
+        warm, cold = (2.5, 7.0) if self.backend == "gpu" else (25.0, 40.0)
+        return (warm if self.pictures else cold) * (width * height / 262144.0) * (0.6 + 0.4 * steps)
+
     def _generate(self, prompt, width, height, steps, seed, progress, cancel):
         spec = models.IMAGE_MODELS[self.model_key]
         # SD-Turbo needs its own settings in every request (one step, no guidance): the server's
@@ -309,9 +324,10 @@ class ImageServer:
         jid = job.get("id")
         if not jid:
             raise ImageError("the drawing engine didn't accept the job")
-        bar = Progress()
+        bar = Progress(self.expected_seconds(width, height, steps))
         t0 = time.monotonic()
         suffix = (" · " + self.device) if self.device else ""
+        self.trace = []                      # what the server reported, for finding out how it behaves
         while True:
             if cancel is not None and cancel.is_set():
                 self._try_cancel(jid)
@@ -323,12 +339,19 @@ class ImageServer:
                 png = base64.b64decode(images[0]["b64_json"]) if images else b""
                 if not png.startswith(PNG):
                     raise ImageError("the drawing engine returned no picture")
+                if self.pictures:            # (the first picture also loaded the model: not typical)
+                    self.history[(width, height, steps, self.backend)] = time.monotonic() - t0
+                self.pictures += 1
                 return png
             if state == "failed":
                 raise ImageError((info.get("error") or {}).get("message") or "the drawing failed")
             if state == "cancelled":
                 raise ImageError("cancelled", cancelled=True)
-            frac, label = bar.update(info.get("progress") or {}, time.monotonic())
+            reported = info.get("progress") or {}
+            mark = (reported.get("stage"), reported.get("detail"), reported.get("completed"), reported.get("total"))
+            if not self.trace or self.trace[-1][1:] != mark:
+                self.trace.append((round(time.monotonic() - t0, 1),) + mark)
+            frac, label = bar.update(reported, time.monotonic())
             if progress:
                 progress(frac, label + suffix)
             if time.monotonic() - t0 > JOB_TIMEOUT:

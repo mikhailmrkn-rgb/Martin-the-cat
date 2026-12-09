@@ -127,7 +127,7 @@ def made_slides(answer, calls):
 def drew_picture(answer, calls):
     """The chat brain turned a Russian request into an English drawing prompt and the engine drew it."""
     asked = [a for n, a in calls if n == "generate_image"]
-    prompt = str(asked[0].get("prompt", "")) if asked else ""
+    prompt = str(asked[-1].get("prompt", "")) if asked else ""     # the last try: the tool sends Russian back
     return bool(asked) and any(n == "drew" for n, _ in calls) and bool(re.search("[a-z]{3}", prompt)) and \
         not re.search("[а-яё]", prompt, re.I)
 
@@ -193,16 +193,26 @@ def check_drawing(check, args, ctx):
     except Exception as e:
         ok, detail = False, repr(e)
     check("draws a real 512x512 picture", ok, detail=detail)
-    fractions = [f for f, _ in marks]
-    check("progress bar is steady", len(marks) >= 3 and fractions == sorted(fractions) and 0 <= min(fractions) and
-          max(fractions) < 1.0 and any("Painting" in label for _, label in marks), required=False,
-          detail="%d updates, %.2f..%.2f, stages: %s" % (len(marks), min(fractions or [0]), max(fractions or [0]),
-                                                         sorted({label.split(" · ")[0] for _, label in marks})))
-    try:   # the engine is warm now: the next picture shows how quick it is
+    fractions = [f for f, _ in marks if f < 1.0]
+    steady = len(fractions) >= 5 and fractions == sorted(fractions) and 0 <= min(fractions) and max(fractions) < 1.0
+    # how the bar moved while it painted: every 10th update
+    path_of_bar = ["%.2f" % f for f in fractions[::max(1, len(fractions) // 12)]]
+    check("progress bar is steady", steady, required=False,
+          detail="%d updates: %s; labels: %s" % (len(marks), " ".join(path_of_bar),
+                                                 sorted({label.split(" · ")[0] for _, label in marks})))
+    trace = painter.server.trace if painter.server is not None else []
+    print("what the engine reported (seconds, stage, detail, done, total):", trace[:60], flush=True)
+    check("the engine reports its stages", len(trace) >= 2, required=False,
+          detail="%d changes; stages: %s" % (len(trace), sorted({str(t[1]) for t in trace})))
+    try:   # the engine is warm now: the next picture of the same size shows how quick it is
         t = time.monotonic()
-        painter.draw("a small blue boat on a calm sea", "wide", settings, FILES, steps=1, seed=8)
-        check("the next picture is quicker", True, required=False, detail="%.1fs (the first took %.1fs)" % (
-            time.monotonic() - t, first))
+        marks2 = []
+        painter.draw("a small blue boat on a calm sea", "square", settings, FILES, steps=1, seed=8,
+                     progress=lambda f, label: marks2.append(f))
+        second = time.monotonic() - t
+        check("the next picture is quicker", second < first, required=False,
+              detail="%.1fs (the first took %.1fs, with loading); the bar planned for %.0fs" % (
+                  second, first, painter.server.history.get((512, 512, 1, painter.server.backend), 0)))
     except Exception as e:
         check("the next picture is quicker", False, required=False, detail=str(e))
     return drawing

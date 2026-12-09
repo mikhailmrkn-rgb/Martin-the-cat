@@ -703,6 +703,11 @@ def _view_image(ctx, path):
                  "description": "square (default), wide (landscape) or tall (portrait)."}},
       ["prompt"])
 def _generate_image(ctx, prompt, shape="square"):
+    letters = [c for c in str(prompt) if c.isalpha()]
+    if letters and sum(1 for c in letters if ord(c) < 128) < 0.75 * len(letters):
+        # the small chat models often forget to translate: tell them, and they try again
+        return ("error: the painter only understands English. Translate the description into English and call "
+                "generate_image again.")
     path = ctx.draw(str(prompt), shape)
     return "Drew the picture and saved it as %s. It is shown in the chat." % path
 

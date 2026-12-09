@@ -30,44 +30,82 @@ def make_server(fake, backend="gpu", device="GeForce RTX 3060"):
 
 
 # ---- the progress bar -------------------------------------------------------------------------------
-def test_progress_only_moves_forward_and_never_finishes_early():
-    bar = imagegen.Progress()
-    t, seen = 0.0, []
-    script = ([{"stage": "queued"}] * 2 + [{"stage": "preparing"}] * 30 + [{"stage": "conditioning"}] * 8 +
-              [{"stage": "sampling", "completed": 0, "total": 2, "pass": 1}] * 6 +
-              [{"stage": "sampling", "completed": 1, "total": 2, "pass": 1}] * 6 +
-              [{"stage": "vae_decode"}] * 8 + [{"stage": "conditioning"}] +        # a stage that repeats
-              [{"stage": "encoding", "completed": 0, "total": 1}] * 3)
+def run_bar(script, expected=10.0, dt=0.3):
+    bar, t, seen = imagegen.Progress(expected), 0.0, []
     for p in script:
-        v, label = bar.update(p, t)
-        seen.append((v, label))
-        t += 0.3
+        seen.append(bar.update(p, t))
+        t += dt
+    return seen
+
+
+def test_progress_follows_the_stages_and_only_moves_forward():
+    script = ([{"stage": "queued"}] * 2 + [{"stage": "preparing"}] * 10 +
+              [{"stage": "loading", "completed": i, "total": 20} for i in range(0, 21, 2)] +
+              [{"stage": "conditioning"}] * 4 +
+              [{"stage": "sampling", "completed": 0, "total": 2, "pass": 1}] * 4 +
+              [{"stage": "sampling", "completed": 1, "total": 2, "pass": 1}] * 4 +
+              [{"stage": "vae_decode"}] * 4 + [{"stage": "conditioning"}] +        # a stage that repeats
+              [{"stage": "encoding", "completed": 0, "total": 1}] * 3)
+    seen = run_bar(script)
     values = [v for v, _ in seen]
     assert values == sorted(values) and 0 <= values[0] and values[-1] < 1.0
     labels = [l for _, l in seen]
-    assert "Waking up the painter…" in labels and "Reading your description…" in labels
-    assert "Painting… step 1 of 2" in labels and "Painting… step 2 of 2" in labels
-    assert "Adding the colours…" in labels and "Finishing the picture…" in labels
+    assert "Waiting for my turn…" in labels and "Waking up the painter… 50%" in labels
+    assert "Reading your description…" in labels and "Painting… step 1 of 2" in labels
+    assert "Painting… step 2 of 2" in labels and "Adding the colours…" in labels
+    assert labels[-1] == "Finishing the picture…"
 
 
-def test_one_step_does_not_leave_the_bar_stuck():
-    """With one step, sampling is 0 or 1 of 1: the bar must still creep while it works."""
-    bar = imagegen.Progress()
-    p = {"stage": "sampling", "completed": 0, "total": 1, "pass": 1}
-    a = bar.update(p, 0.0)[0]
-    b = bar.update(p, 1.5)[0]
-    c = bar.update(p, 6.0)[0]
-    assert a < b < c < 0.88                              # creeps, but stays inside sampling's share
-    first = bar.update({"stage": "preparing"}, 10.0)[0]  # an earlier stage can't pull it back
-    assert first == c
+def test_progress_runs_on_time_when_the_server_reports_little():
+    """Only 'preparing' is ever reported: the bar still moves, but never claims more than that stage allows."""
+    seen = run_bar([{"stage": "preparing"}] * 80, expected=10.0)
+    values = [v for v, _ in seen]
+    assert values == sorted(values) and values[10] > values[2] and values[-1] <= 0.36 + 1e-9
+    assert values[-1] > 0.3                                         # it got close to that stage's ceiling
 
 
-def test_unknown_stage_is_shown_by_name_and_keeps_the_bar():
-    bar = imagegen.Progress()
-    bar.update({"stage": "preparing"}, 0.0)
-    v, label = bar.update({"stage": "adetailer_magic"}, 1.0)
-    assert label == "Adetailer magic…"
+def test_progress_never_stalls_after_the_expected_time():
+    """A picture takes longer than planned: the bar slows down but keeps moving, and never reaches 100%."""
+    bar = imagegen.Progress(5.0)
+    p = {"stage": "executing"}
+    a, b, c = (bar.update(p, t)[0] for t in (4.0, 12.0, 40.0))
+    assert a < b < c < 0.995
+    assert bar.update({"stage": "preparing"}, 41.0)[0] == c         # an earlier stage can't pull it back
+
+
+def test_the_server_can_pull_the_bar_forward():
+    bar = imagegen.Progress(100.0)                                   # plans for a long time...
+    assert bar.update({"stage": "preparing"}, 0.0)[0] < 0.1
+    v, label = bar.update({"stage": "vae_decode"}, 1.0)              # ...but the server is nearly done
+    assert v >= 0.9 and label == "Adding the colours…"
+
+
+def test_unknown_stages_are_shown_by_name_and_do_not_limit_the_bar():
+    bar = imagegen.Progress(10.0)
+    bar.update({"stage": "queued"}, 0.0)
+    v, label = bar.update({"stage": "adetailer_magic"}, 8.0)
+    assert label == "Adetailer magic…" and v > 0.5
     assert imagegen.Progress().update({}, 0.0)[1] == "Waiting for my turn…"
+
+
+def test_the_bar_learns_how_long_pictures_take(monkeypatch):
+    fake = FakeSD([NORMAL, NORMAL, NORMAL])
+    try:
+        s = make_server(fake, backend="cpu", device="")
+        assert s.expected_seconds(512, 512, 1) == 40.0                # a guess: processor, model not loaded yet
+        assert s.expected_seconds(768, 512, 1) == 60.0
+        s.generate("a", 512, 512)
+        assert s.pictures == 1 and not s.history                      # the first one loaded the model: not typical
+        assert s.expected_seconds(512, 512, 1) == 25.0                # warm guess
+        s.generate("b", 512, 512)
+        learned = s.history[(512, 512, 1, "cpu")]
+        assert 0 < learned < 5 and s.expected_seconds(512, 512, 1) == learned
+        assert s.expected_seconds(512, 512, 2) != learned             # another step count: a guess again
+        assert [t[1] for t in s.trace][:3] == ["queued", "preparing", "conditioning"]
+        gpu = make_server(fake, backend="gpu")
+        assert gpu.expected_seconds(512, 512, 1) == 7.0
+    finally:
+        fake.close()
 
 
 # ---- talking to the engine --------------------------------------------------------------------------------
@@ -266,6 +304,21 @@ def test_install_images_falls_back_to_the_processor_build(monkeypatch):
     out = setup.install_images("sd-turbo", True, step=said.append)
     assert out.variant == "cpu" and calls == [("engine", "vulkan"), ("model", "sd-turbo"), ("engine", "cpu")]
     assert any("processor version" in t for t in said)
+
+
+def test_the_tool_sends_non_english_prompts_back_to_be_translated():
+    class Ctx(tools.ToolContext):
+        got = None
+
+        def draw(self, prompt, shape, steps=None, seed=None):
+            self.got = prompt
+            return "x.png"
+    ctx = Ctx()
+    out = tools.execute("generate_image", {"prompt": "рыжий кот в шляпе"}, ctx)
+    assert out.startswith("error: the painter only understands English") and ctx.got is None
+    assert tools.execute("generate_image", {"prompt": "a café au lait in Zürich, photo"}, ctx).startswith("Drew")
+    assert ctx.got == "a café au lait in Zürich, photo"
+    assert tools.execute("generate_image", {"prompt": "красный 3D cat"}, ctx).startswith("error")
 
 
 def test_the_tool_asks_the_app_to_draw():
