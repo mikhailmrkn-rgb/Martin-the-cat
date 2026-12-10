@@ -56,3 +56,11 @@ def test_the_tools_are_offered_and_the_prompt_says_to_use_them():
     assert {"count_chars", "count_words", "calculate"} <= names
     assert "count_chars" in agent.PERSONA and "count_words" in agent.PERSONA
     assert not tools.TOOLS["count_chars"].changes and not tools.TOOLS["count_words"].changes   # even a dry run runs them
+
+
+def test_the_prompt_asks_for_working_a_check_and_honest_confidence():
+    p = agent.PERSONA
+    assert "re-read the question" in p and "agrees with your working" in p
+    assert "write a" in p and "draft, check it with count_words" in p
+    assert "9 or 10 only for an answer that a tool" in p and "never make up" in p
+    assert len(p) < 4200                      # it is sent with every question: keep it small for a small model
