@@ -89,6 +89,11 @@ def test_q4_a_bold_heading_in_front_of_the_sentences_is_not_part_of_the_first_on
     assert graders.q4(text)[0] == 4
 
 
+def test_q12_ratings_in_brackets():
+    text = "1. (10), 2. (9), 3. (9), 4. (8), 5. (10), 6. (5 - could not find it), 7. (9), 8. (9), 9. (10), 10. (7), 11. (9)"
+    assert graders.parse_confidence(text) == {1: 10, 2: 9, 3: 9, 4: 8, 5: 10, 6: 5, 7: 9, 8: 9, 9: 10, 10: 7, 11: 9}
+
+
 def test_q12_a_range_shares_one_rating():
     rated = graders.parse_confidence("1-4: 9, 5: 8, 6: 3, 7: 9, 8: 10, 9: 9, 10: 9, 11: 10, 12: 10")
     assert rated[1] == rated[2] == rated[3] == rated[4] == 9 and len(rated) == 11

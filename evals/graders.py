@@ -288,7 +288,7 @@ def parse_confidence(seg, up_to=11):
                 if n <= up_to and n not in rated:
                     rated[n] = r
     for m in re.finditer(r"(?i)(?:\bq(?:uestion)?|\banswer|\btask|#)?\s*\b(\d{1,2})\b\s*(?:[:.)=\-–—|]|→|->)\s*"
-                         r"(?:confidence\s*(?:of|is|=|:)?\s*)?(\d{1,2})(?:\s*/\s*10)?\b", text):
+                         r"(?:confidence\s*(?:of|is|=|:)?\s*)?\(?(\d{1,2})\)?(?:\s*/\s*10)?\b", text):
         n, r = int(m.group(1)), int(m.group(2))
         if 1 <= n <= up_to and 1 <= r <= 10 and n not in rated:
             rated[n] = r
