@@ -183,22 +183,22 @@ def thinking_asked(fake):
 
 
 def test_the_assistant_thinks_for_a_counting_question_and_not_for_chat():
-    fake = FakeLlama([reply("Hello!"), reply("6", reasoning="s-t-r...")])
+    fake = FakeLlama([reply("Hello!"), reply("6", reasoning="s-t-r..."), reply("6", reasoning="checked")])
     try:
         run_assistant(fake, "Hi Martin!")
         run_assistant(fake, 'How many times does "r" appear in "strawberry raspberry"?')
-        assert thinking_asked(fake) == [False, True]
+        assert thinking_asked(fake) == [False, True, True]       # chat: one quick call; counting: think, then check
     finally:
         fake.close()
 
 
 def test_a_forced_level_beats_the_router():
-    fake = FakeLlama([reply("a"), reply("b")])
+    fake = FakeLlama([reply("a"), reply("a"), reply("b")])
     try:
         run_assistant(fake, "Hi Martin!", {"thinking": "high"}, key=QWEN4)
         run_assistant(fake, "How many legs has a cat?", {"thinking": "off"}, key=QWEN4)
-        assert [r["chat_template_kwargs"] for r in fake.requests] == [
-            {"enable_thinking": True, "reasoning_effort": "high"}, {"enable_thinking": False}]
+        high = {"enable_thinking": True, "reasoning_effort": "high"}
+        assert [r["chat_template_kwargs"] for r in fake.requests] == [high, high, {"enable_thinking": False}]
     finally:
         fake.close()
 
@@ -214,9 +214,9 @@ def test_the_thinking_setting_defaults_to_auto_and_is_checked(tmp_path):
 
 
 def test_auto_means_let_martin_choose():
-    fake = FakeLlama([reply("a")])
+    fake = FakeLlama([reply("a"), reply("a")])
     try:
         run_assistant(fake, "How many legs has a cat?", {"thinking": "auto"})
-        assert thinking_asked(fake) == [True]
+        assert thinking_asked(fake) == [True, True]
     finally:
         fake.close()

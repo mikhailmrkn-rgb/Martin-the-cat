@@ -15,6 +15,7 @@ import re
 from . import models
 
 LEVELS = ("off", "low", "high", "xhigh")
+CHECKED = ("high", "xhigh")        # the levels a counting, ordering or format question gets: they are double-checked
 
 # The most tokens one reply may use for thinking and answering together, and how much room is set aside for it
 # when the conversation is trimmed to fit the model's memory.
