@@ -148,8 +148,20 @@ def test_agent_runs_tools_then_answers():
         fake.close()
 
 
-def test_agent_gives_up_after_too_many_steps():
-    fake = FakeLlama([tool_call("system_info", {})] * agent.MAX_STEPS)
+def test_agent_asks_for_a_final_answer_after_too_many_steps():
+    fake = FakeLlama([tool_call("system_info", {})] * agent.LOCAL_STEPS + [text("Here is what I found.")])
+    try:
+        _, events = run_assistant(fake, "loop forever")
+        assert events[-1] == ("done", "Here is what I found.")
+        assert "tools" not in fake.requests[-1]                 # the last call has no tools to call
+        assert "final answer" in fake.requests[-1]["messages"][-1]["content"]
+        assert fake.requests[-1]["messages"][-2]["role"] == "tool"       # ... and it sees the last tool result
+    finally:
+        fake.close()
+
+
+def test_agent_says_so_when_even_the_last_word_fails():
+    fake = FakeLlama([tool_call("system_info", {})] * agent.LOCAL_STEPS)    # (the extra call finds nothing scripted)
     try:
         _, events = run_assistant(fake, "loop forever")
         assert events[-1][0] == "done" and "tangled" in events[-1][1]

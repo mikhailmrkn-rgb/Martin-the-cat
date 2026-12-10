@@ -25,7 +25,8 @@ from . import models, office, thinking, tools
 from .server import LocalServer, ServerError
 
 log = logging.getLogger(__name__)
-MAX_STEPS = 8
+MAX_STEPS = 8                  # tool rounds for one question with Claude
+LOCAL_STEPS = 16               # ... with the local model: a message with 12 tasks can use a tool for several of them
 KEEP_BEFORE_TOOLS = 120        # text longer than this, written before a tool call, belongs to the answer
 KEEP_MESSAGES = 24
 FORGET_AFTER = 30 * 60
@@ -371,7 +372,7 @@ class Assistant:
         kept = ""         # what was written before a tool call, when it was a real piece of the answer
         finished = False
         self._rushed = False        # set when thinking ran out of room and the answer came without it
-        for _ in range(MAX_STEPS):
+        for _ in range(LOCAL_STEPS):
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
             content, calls = self._chat(server, messages, schemas, settings, level, kept)
@@ -403,8 +404,14 @@ class Assistant:
                 new.append({"role": "user", "content": _openai_pictures(pictures) + [
                     {"type": "text", "text": "(This is what the tool showed: %s)" %
                      ", ".join(os.path.basename(p) for p in pictures)}]})
-        else:
-            answer = "I got a bit tangled up there. Could you say that another way?"
+        else:       # out of tool rounds: ask once, without tools, for the answer from what the tools returned
+            history = _fit(history, new, budget)
+            messages = [{"role": "system", "content": system}] + history + new
+            answer = self._last_word(server, messages, settings, level, kept) or \
+                "I got a bit tangled up there. Could you say that another way?"
+            if not answer.startswith("I got a bit tangled"):
+                new.append({"role": "assistant", "content": answer})
+                finished = True
         cut = (getattr(server, "last_call", None) or {}).get("finish") == "length"
         if finished and answer and level in thinking.CHECKED and not (self.cancel.is_set() or self._rushed or cut):
             checked = self._verified(server, level, text, answer, new)
@@ -415,6 +422,19 @@ class Assistant:
         with self._lock:
             self._history = _trim(history + new)
         return answer
+
+    def _last_word(self, server, messages, settings, level, kept):
+        """The model kept calling tools until it ran out of rounds: one more call, with no tools, tells it to
+        answer now. Returns "" if that fails too."""
+        self.emit("status", "Putting my answer together…")
+        messages = messages + [{"role": "user", "content": "(You have used enough tools. Now write the complete "
+                                "final answer to everything I asked, using what the tools returned.)"}]
+        try:
+            content, _calls = self._chat(server, messages, None, settings, level, kept)
+        except (ServerError, OSError) as e:
+            log.warning("no final answer after the last tool round: %s", e)
+            return ""
+        return _join(kept, strip_think(content)) if not self.cancel.is_set() else ""
 
     def _verified(self, server, level, question, draft, turn):
         """Step 5: one more call, without tools, that checks the draft against the question and returns the
