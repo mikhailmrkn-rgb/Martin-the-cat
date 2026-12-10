@@ -1341,13 +1341,6 @@ def main(argv=None):
     code = getattr(app, "_selftest_code", code)
     if selftest:
         # The report and screenshots are written. Qt's and Python's teardown crashes now and then on the build
-        # machine (exit code 0xC0000409) and would fail a run whose checks all passed: leave at once instead.
-        try:
-            logging.shutdown()
-            for stream in (sys.stdout, sys.stderr):     # both are None in the windowed .exe
-                if stream is not None:
-                    stream.flush()
-        except Exception:
-            pass
-        os._exit(code)
+        # machine (exit codes 0xC0000409, 0xC0000005) and would fail a run whose checks all passed: leave at once.
+        winapi.hard_exit(code)
     return code

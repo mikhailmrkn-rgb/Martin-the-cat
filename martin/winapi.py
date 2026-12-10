@@ -484,6 +484,27 @@ def memory_status():
     return (m.ullTotalPhys - m.ullAvailPhys) / 2**30, m.ullTotalPhys / 2**30
 
 
+def hard_exit(code=0):
+    """Ends this process at once, without Windows running every loaded DLL's shutdown code (Qt's DLLs crash
+    there now and then on the build machine, which turns a finished self-test into a failed run)."""
+    try:
+        import logging
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):     # both are None in the windowed .exe
+            if stream is not None:
+                stream.flush()
+    except Exception:
+        pass
+    if IS_WINDOWS:
+        try:
+            kernel32.GetCurrentProcess.restype = wt.HANDLE
+            kernel32.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+            kernel32.TerminateProcess(kernel32.GetCurrentProcess(), int(code) & 0xFFFFFFFF)
+        except Exception:
+            pass
+    os._exit(int(code))
+
+
 def uptime_hours():
     if not IS_WINDOWS:
         return None

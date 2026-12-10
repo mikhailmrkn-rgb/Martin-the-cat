@@ -426,4 +426,11 @@ class SelfTest:
         with open("selftest-report.txt", "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         a._selftest_code = 1 if failed else 0
-        a.quit()
+        log.info("selftest finished: %s", "FAILED" if failed else "OK")
+        for stop in (a.assistant.shutdown, a.painter.shutdown):     # the helper programs must not outlive us
+            try:
+                stop()
+            except Exception:
+                log.exception("could not stop a helper program")
+        # Qt's teardown crashes now and then on the build machine, after everything has passed: leave at once.
+        winapi.hard_exit(a._selftest_code)
