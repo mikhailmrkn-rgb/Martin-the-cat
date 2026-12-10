@@ -73,27 +73,6 @@ you don't recognise something (a book, a person, an event), say so plainly and n
 
 LOCAL_SYSTEM = PERSONA + "\n\nRight now: {now}. Timer: {status}."
 
-# Step 5: a second look at an answer to a hard question, with no tools. The model checks the draft against the
-# question as if somebody else had written it; what the tools returned stays exact.
-VERIFY = """Another assistant wrote a draft answer to a question. Check it before it is shown.
-Do the checking yourself from the question, do not trust the draft:
-- Redo every count, sum, comparison, ordering and turn step by step from the facts in the question.
-- Check each rule in the question one at a time (number of sentences or words, first letters, banned words).
-- Check that any code really works, also for an empty list and for equal values.
-- Anything a tool returned (listed below) is exact: keep it.
-If the draft is completely right, reply with it unchanged. If something is wrong, reply with the corrected \
-answer. Reply with only the final answer, in the same format as the draft (same numbering and tone), and do not \
-mention this check.
-If the draft rates how sure it is: 9 or 10 only for an answer you have just re-checked and found right, at most 8 \
-for one that was only reasoned out, at most 6 for a fact nobody can check here, and lower still for an answer \
-you had to correct.
-
-QUESTION:
-{question}
-{tools}
-DRAFT ANSWER:
-{answer}"""
-
 
 def strip_think(text):
     text = text or ""
@@ -103,18 +82,6 @@ def strip_think(text):
     if "<think>" in text:              # still thinking: show nothing of it
         text = text.split("<think>")[0]
     return text.strip()
-
-
-def _tool_notes(turn):
-    """What the tools returned in this turn, as text for the checker (it has no tools of its own)."""
-    asked, lines = {}, []
-    for m in turn:
-        for c in m.get("tool_calls") or []:
-            asked[c["id"]] = "%s %s" % (c["function"]["name"], c["function"]["arguments"])
-        if m.get("role") == "tool":
-            lines.append("- %s -> %s" % (asked.get(m.get("tool_call_id"), "a tool"),
-                                          " ".join(str(m.get("content", "")).split())[:600]))
-    return ("\nWhat the tools returned:\n" + "\n".join(lines[-8:]) + "\n") if lines else ""
 
 
 def _join(kept, text):
@@ -370,8 +337,6 @@ class Assistant:
         budget = context - thinking.reply_tokens(level, context) - len(json.dumps(schemas)) // 3 - len(system) // 3
         answer = ""
         kept = ""         # what was written before a tool call, when it was a real piece of the answer
-        finished = False
-        self._rushed = False        # set when thinking ran out of room and the answer came without it
         for _ in range(LOCAL_STEPS):
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
@@ -383,7 +348,6 @@ class Assistant:
             if not calls:
                 answer = _join(kept, content)
                 new.append({"role": "assistant", "content": content})
-                finished = True
                 break
             if len(content) > KEEP_BEFORE_TOOLS:
                 kept = _join(kept, content)
@@ -411,13 +375,6 @@ class Assistant:
                 "I got a bit tangled up there. Could you say that another way?"
             if not answer.startswith("I got a bit tangled"):
                 new.append({"role": "assistant", "content": answer})
-                finished = True
-        cut = (getattr(server, "last_call", None) or {}).get("finish") == "length"
-        if finished and answer and level in thinking.CHECKED and not (self.cancel.is_set() or self._rushed or cut):
-            checked = self._verified(server, level, text, answer, new)
-            if checked != answer:
-                answer = checked
-                new[-1]["content"] = answer     # the history keeps what the user was shown
         self.last_turn = {"level": level}       # what the last question got (the eval and the logs read it)
         with self._lock:
             self._history = _trim(history + new)
@@ -435,27 +392,6 @@ class Assistant:
             log.warning("no final answer after the last tool round: %s", e)
             return ""
         return _join(kept, strip_think(content)) if not self.cancel.is_set() else ""
-
-    def _verified(self, server, level, question, draft, turn):
-        """Step 5: one more call, without tools, that checks the draft against the question and returns the
-        draft unchanged or corrected. Anything odd (an error, no room left, a reply far shorter than the draft)
-        keeps the draft, so checking can only help, never lose an answer."""
-        self.emit("status", "Double-checking my answer…")
-        prompt = VERIFY.format(question=question.strip()[:6000], tools=_tool_notes(turn), answer=draft)
-        try:
-            content, _calls = server.chat([{"role": "user", "content": prompt}], None, cancel=self.cancel,
-                                          thinking=level, on_think=lambda: self.emit("status", "Double-checking…"))
-        except (ServerError, OSError) as e:
-            log.warning("could not double-check the answer: %s", e)
-            return draft
-        checked = strip_think(content)
-        last = getattr(server, "last_call", None) or {}
-        if self.cancel.is_set() or not checked or last.get("finish") == "length":
-            return draft
-        if len(draft) > 200 and len(checked) < 0.4 * len(draft):
-            log.warning("the check came back much shorter than the draft; keeping the draft")
-            return draft
-        return checked
 
     def _level(self, text, settings, attachments=()):
         """How hard to think about this question (see thinking.py)."""
@@ -478,7 +414,6 @@ class Assistant:
                 and not self.cancel.is_set():
             log.warning("thinking used up all %s tokens without an answer; asking again without it", last)
             self.emit("status", "That took too long to think through - answering quickly…")
-            self._rushed = True
             content, calls = ask("off")
         return content, calls
 
