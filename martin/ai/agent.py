@@ -425,14 +425,17 @@ class Assistant:
         """The model ran out of tool rounds, or said nothing after its last tool: one more call, with no tools,
         tells it to answer now. Returns the text it wrote, or "" if that fails too."""
         self.emit("status", "Putting my answer together…")
-        messages = messages + [{"role": "user", "content": "(You have used enough tools. Now write the complete "
-                                "final answer to everything I asked, using what the tools returned.)"}]
+        messages = messages + [{"role": "user", "content": "(You have used enough tools: do not call any more. Now "
+                                "write the complete final answer to everything I asked, using what the tools "
+                                "returned and what you already know.)"}]
         try:
             content, _calls = self._chat(server, messages, None, settings, level, kept)
         except (ServerError, OSError) as e:
             log.warning("no final answer after the last tool round: %s", e)
             return ""
-        return strip_think(content) if not self.cancel.is_set() else ""
+        if self.cancel.is_set():
+            return ""
+        return text_tool_calls(strip_think(content))[0]       # (a model that still tries a tool: that is not an answer)
 
     def _level(self, text, settings, attachments=()):
         """How hard to think about this question (see thinking.py)."""

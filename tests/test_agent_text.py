@@ -114,3 +114,10 @@ def test_the_values_of_a_text_tool_call_get_the_types_the_tool_asks_for():
                                           '<parameter=char>2</parameter></function></tool_call>')
     assert json.loads(calls[0]["arguments"]) == {"text": "123", "char": "2"}          # strings stay strings
     assert agent.text_tool_calls("plain answer") == ("plain answer", [])
+
+
+def test_a_last_word_that_tries_another_tool_shows_only_the_text():
+    done, _ = run([text("1. $0.20") + tool_call("count_chars", {"text": "x", "char": "r"}), [],
+                   text("1. $0.20\n2. 6 r's\n\n" + XML)])
+    assert done == ["1. $0.20\n2. 6 r's\n\nI'll search for it."]       # the call itself is never shown
+    assert "<" not in done[0]
