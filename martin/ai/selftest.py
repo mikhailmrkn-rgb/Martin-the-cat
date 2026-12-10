@@ -137,7 +137,7 @@ def answered_both(answer, calls):
     return "42" in a and "72" in a
 
 
-CASES = [  # (prompt, attachments() -> paths or None, check(answer, calls) -> bool, required)
+CASES = [  # (prompt, attachments() -> paths or None, check(answer, calls) -> bool, required[, settings to change])
     ("Open notepad please", None, lambda a, c: any(n == "open_app" and "notepad" in str(x.get("name", "")).lower()
                                                    for n, x in c), True),
     ("What is 23 times 47?", None, lambda a, c: "1081" in a.replace(",", "").replace(" ", ""), True),
@@ -152,6 +152,10 @@ CASES = [  # (prompt, attachments() -> paths or None, check(answer, calls) -> bo
     ("In this spreadsheet, change the price of eggs to 4 and add bread for 2.5.", price_list, edited_prices, False),
     ("Make a PowerPoint presentation with 3 slides about why cats are great pets.", None, made_slides, False),
     ("Нарисуй мне картинку: рыжий кот в шляпе", None, drew_picture, False),
+    # The thinking path with the real engine: Martin chooses to think hard about a counting question (and so
+    # double-checks the answer). Only reported: on a processor with a small model it can take several minutes.
+    ('How many times does the letter "s" appear in "mississippi assessments"?', None,
+     lambda a, c: "9" in a or "nine" in a.lower(), False, {"thinking": "auto", "sampling": None}),
 ]
 
 
@@ -421,9 +425,12 @@ def main(argv=None):
             done.set()
     assistant = Assistant(executor, emit)
     settings = {"brain": "local", "model": args.model, "use_gpu": args.gpu, "variant": variant,
-                "cat_name": "Martin", "status": "not running", "sampling": {"temperature": 0.0, "top_k": 1}}
+                "cat_name": "Martin", "status": "not running", "sampling": {"temperature": 0.0, "top_k": 1},
+                # (thinking is off so these checks of the tools stay quick and exact; greedy decoding can make a
+                # thinking model go round in circles. The last case turns it on.)
+                "thinking": "off"}
     try:
-        for prompt, attach, ok_fn, required in (CASES[:args.cases] if args.cases else CASES):
+        for prompt, attach, ok_fn, required, *extra in (CASES[:args.cases] if args.cases else CASES):
             assistant.reset()
             ctx.calls.clear()
             done.clear()
@@ -433,7 +440,7 @@ def main(argv=None):
             except Exception as e:
                 check(prompt, False, required, "couldn't make the attachment: %s" % e)
                 continue
-            assistant.ask(prompt, settings, files)
+            assistant.ask(prompt, dict(settings, **(extra[0] if extra else {})), files)
             if not done.wait(900):
                 check(prompt, False, required, "no answer in 15 minutes")
                 continue
