@@ -368,7 +368,9 @@ class Assistant:
     def _level(self, text, settings, attachments=()):
         """How hard to think about this question (see thinking.py)."""
         forced = settings.get("thinking")
-        return forced if forced in thinking.LEVELS else "high"
+        if forced in thinking.LEVELS:
+            return forced                 # (the eval and the tests force a level; "auto" or nothing: choose)
+        return thinking.choose(text, has_document=any(not is_image(p) for p in attachments))
 
     def _chat(self, server, messages, schemas, settings, level, kept=""):
         """One call to the local model. If it ran out of room while still thinking (so it said nothing at

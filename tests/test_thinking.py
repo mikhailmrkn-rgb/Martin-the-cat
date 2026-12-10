@@ -35,7 +35,7 @@ def test_qwen4_gets_a_consistent_pair(level):
 def test_qwen35_has_a_switch_only():
     assert thinking.template_kwargs("qwen3.5-4b", "high") == {"enable_thinking": True}
     assert thinking.template_kwargs("qwen3.5-4b", "off") == {"enable_thinking": False}
-    assert thinking.effective("qwen3.5-4b", "low") == "high" and thinking.effective("qwen3.5-4b", "off") == "off"
+    assert thinking.effective("qwen3.5-4b", "low") == "off" and thinking.effective("qwen3.5-4b", "high") == "high" and thinking.effective("qwen3.5-4b", "off") == "off"
     assert thinking.effective(QWEN4, "low") == "low" and thinking.effective(QWEN4, "nonsense") == "off"
 
 
@@ -142,3 +142,62 @@ def test_the_start_of_a_thought_is_never_shown():
     assert agent.strip_think("long thought</think>The answer.") == "The answer."       # the template opened <think>
     assert agent.strip_think("<think>x</think>Hi") == "Hi" and agent.strip_think("<think>still going") == ""
     assert agent.strip_think("plain") == "plain"
+
+
+# ---- the router ---------------------------------------------------------------------------------------------------
+from evals import questions       # noqa: E402
+
+CASUAL = ["hi", "open notepad", "Set a timer for 25 minutes", "What's the weather in Paris?", "search for cat videos",
+          "draw a castle in the clouds", "play some music", "what time is it", "thanks!", "tell me a joke",
+          "take a screenshot", "open youtube and search for lofi", "how are you?", "remind me in 10 minutes to call mom",
+          "write a short poem about cats", "Who painted the Mona Lisa?", "Привет! Как дела?", "открой блокнот",
+          "поставь таймер на 25 минут", "What's the capital of Australia?", "Explain why the sky is blue to a 7-year-old",
+          "Hi Martin! Say hello in one short sentence.", ""]
+HARD_ONES = [questions.MAIN_TEST] + [v[1] for v in questions.VARIANTS] + [
+    "How many letters are in the word banana?", "Сколько букв «а» в слове «арбуз»?",
+    "A car goes 60 km in 45 minutes. How fast is it?", "Which is heavier, 3 kg of iron or 3 kg of feathers?",
+    "Write a haiku with exactly 17 syllables", "Find the bug in this function", "What is 17 * 23?",
+    "Put these in order of size: elephant, mouse, cat", "Tom is taller than Sue. Who is shorter?",
+    "I walk north, turn left and walk again. Where am I facing?", "Реши уравнение 2x + 3 = 11",
+    "Write a sentence without using the letter e", "What is 15% of 80?"]
+
+
+@pytest.mark.parametrize("text", CASUAL)
+def test_chat_and_requests_to_do_things_stay_quick(text):
+    assert thinking.choose(text) == "off"
+
+
+@pytest.mark.parametrize("text", HARD_ONES)
+def test_counting_ordering_directions_maths_and_exact_rules_think_hard(text):
+    assert thinking.choose(text) == "high"
+
+
+def test_a_long_text_or_a_document_gets_a_careful_read_but_no_long_think():
+    assert thinking.choose("summarize this " + "word " * 200) == "low"
+    assert thinking.choose("what is in this file?", has_document=True) == "low"
+    assert thinking.effective("qwen3.5-4b", "low") == "off" and thinking.effective(QWEN4, "low") == "low"
+
+
+def thinking_asked(fake):
+    return [r["chat_template_kwargs"].get("enable_thinking") for r in fake.requests]
+
+
+def test_the_assistant_thinks_for_a_counting_question_and_not_for_chat():
+    fake = FakeLlama([reply("Hello!"), reply("6", reasoning="s-t-r...")])
+    try:
+        run_assistant(fake, "Hi Martin!")
+        run_assistant(fake, 'How many times does "r" appear in "strawberry raspberry"?')
+        assert thinking_asked(fake) == [False, True]
+    finally:
+        fake.close()
+
+
+def test_a_forced_level_beats_the_router():
+    fake = FakeLlama([reply("a"), reply("b")])
+    try:
+        run_assistant(fake, "Hi Martin!", {"thinking": "high"}, key=QWEN4)
+        run_assistant(fake, "How many legs has a cat?", {"thinking": "off"}, key=QWEN4)
+        assert [r["chat_template_kwargs"] for r in fake.requests] == [
+            {"enable_thinking": True, "reasoning_effort": "high"}, {"enable_thinking": False}]
+    finally:
+        fake.close()
