@@ -1,0 +1,105 @@
+name: Eval the assistant
+
+# Runs evals/run_eval.py against a real model, once per commit and per repetition (each in its own job, so a
+# slow thinking model can run in parallel). Manual; never gates a release. A GitHub runner has 16 GB and no
+# graphics card, so it can run the small models; the big Qwen4 needs a PC with enough memory
+# (run `python -m evals.run_eval --model qwen4-35b-a3b --runs 3` there).
+on:
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: "Commits or branches to test, separated by spaces"
+        default: "main"
+      model:
+        description: "Model key (see martin/ai/models.py)"
+        default: "qwen3.5-4b"
+      reps:
+        description: "How many separate runs of each commit"
+        default: "1"
+      only:
+        description: "What to run: main, variants, router (comma list)"
+        default: "main,variants,router"
+      thinking:
+        description: "Force a thinking level (auto, off, low, high, xhigh); empty: let Martin choose"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          REFS: ${{ inputs.refs }}
+          REPS: ${{ inputs.reps }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          refs = os.environ["REFS"].split()
+          reps = int(os.environ["REPS"] or 1)
+          include = [{"ref": r, "rep": i, "label": "%s-%d" % (r[:10].replace("/", "_"), i)}
+                     for r in refs for i in range(1, reps + 1)]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"include": include}) + "\n")
+          PY
+
+  eval:
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    env:
+      MARTIN_AI_DIR: C:\martin-ai
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the file libraries
+        run: pip install python-docx openpyxl python-pptx pypdf pillow
+      - name: Get the engine and the model
+        env:
+          MODEL: ${{ inputs.model }}
+        run: |
+          python -c "
+          import os, sys
+          sys.path.insert(0, '.')
+          from martin.ai import download, models
+          download.install_runtime('cpu')
+          download.install_model(os.environ['MODEL'])
+          print('ready:', models.server_exe('cpu'), models.model_path(os.environ['MODEL']))
+          "
+      - name: Run the eval
+        env:
+          MODEL: ${{ inputs.model }}
+          ONLY: ${{ inputs.only }}
+          THINKING: ${{ inputs.thinking }}
+        shell: pwsh
+        run: |
+          git log -1 --format="commit %H %s"
+          $extra = @()
+          if ($env:THINKING) { $extra += @("--thinking", $env:THINKING) }
+          python -m evals.run_eval --model $env:MODEL --cpu --runs 1 --only $env:ONLY --json eval-result.json @extra 2>&1 | Tee-Object -FilePath eval-output.txt
+          exit $LASTEXITCODE
+        continue-on-error: true
+      - name: Gather the logs
+        if: always()
+        shell: pwsh
+        run: Copy-Item C:\martin-ai\server.log . -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-${{ matrix.label }}
+          path: |
+            eval-result.json
+            eval-output.txt
+            server.log
