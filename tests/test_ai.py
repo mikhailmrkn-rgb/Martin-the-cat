@@ -25,7 +25,7 @@ def test_tool_schemas_are_valid():
         assert f["name"] and f["description"]
         assert set(f["parameters"]["required"]) <= set(f["parameters"]["properties"])
     assert all(t["input_schema"]["type"] == "object" for t in tools.anthropic_schemas())
-    assert len(json.dumps(schemas)) < 12000    # keep the prompt small for a 4B model (~3k of 16k tokens)
+    assert len(json.dumps(schemas)) < 13000    # keep the prompt small for a 4B model (~3.5k of 16k tokens)
 
 
 @pytest.mark.parametrize("expr,want", [("23*47", "1081"), ("(5+3)**2", "64"), ("2^10", "1024"), ("2,5*4", "10"),

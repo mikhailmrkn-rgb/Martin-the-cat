@@ -442,6 +442,53 @@ def _calculate(ctx, expression):
     return "%s = %s" % (expression, v)
 
 
+# A model sees chunks of letters, not letters, so it can't count them by looking: these do it exactly.
+_WORD = re.compile(r"[^\W_]+(?:['’\-][^\W_]+|(?<=\d)[.,](?=\d)[^\W_]+)*", re.UNICODE)    # 3.50 and don't are one word
+_SENTENCE_END = re.compile(r"(?<=[.!?…])[\"'”’)\]*_]*\s+")
+
+
+@tool("count_chars", "Exactly count how many times a letter, digit or short piece of text appears in a text (never "
+      "count letters yourself: use this). Gives the total, the count in each word and the positions.",
+      {"text": {"type": "string", "description": "the text to look in"},
+       "char": {"type": "string", "description": "the letter or short text to count"},
+       "case_sensitive": {"type": "boolean", "description": "default false"}}, ["text", "char"], changes=False)
+def _count_chars(ctx, text, char, case_sensitive=False):
+    text, char = str(text), str(char)
+    if not char:
+        raise ValueError("char is empty")
+    fold = (lambda x: x) if case_sensitive in (True, "true", "True") else str.casefold
+    hay, needle = fold(text), fold(char)
+    total, positions, at = 0, [], hay.find(needle)
+    while at != -1:
+        total += 1
+        positions.append(at + 1)
+        at = hay.find(needle, at + len(needle))
+    shown = text if len(text) <= 80 else text[:77] + "..."
+    out = "%r appears %d time%s in %r (%d characters)." % (char, total, "" if total == 1 else "s", shown, len(text))
+    parts = [(w, fold(w).count(needle)) for w in text.split()]
+    if len(parts) > 1 and total:
+        out += " Per word: " + ", ".join("%s %d" % (w, n) for w, n in parts if n) + "."
+    if 0 < total <= 40:
+        out += " Positions: " + ", ".join(str(p) for p in positions) + "."
+    return out
+
+
+@tool("count_words", "Exactly count the words and sentences of a text, and the words and first letter of each "
+      "sentence (never count words yourself: use this). Use it to check any text that must have an exact length or "
+      "form.", {"text": {"type": "string"}}, ["text"], changes=False)
+def _count_words(ctx, text):
+    text = str(text)
+    sentences = [x for x in _SENTENCE_END.split(text.strip()) if _WORD.search(x)]
+    count = len(_WORD.findall(text))
+    out = "%d word%s in %d sentence%s." % (count, "" if count == 1 else "s", len(sentences),
+                                           "" if len(sentences) == 1 else "s")
+    for i, sent in enumerate(sentences[:30], 1):
+        n = len(_WORD.findall(sent))
+        first = next((c for c in sent if c.isalpha()), "?")
+        out += " Sentence %d: %d word%s, starts with %r." % (i, n, "" if n == 1 else "s", first.upper())
+    return out
+
+
 # ---- files and folders -----------------------------------------------------------------
 _FOLDER_WORDS = {"desktop": "desktop", "рабочий стол": "desktop", "documents": "documents", "docs": "documents",
                  "документы": "documents", "downloads": "downloads", "загрузки": "downloads",

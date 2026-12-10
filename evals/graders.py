@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 # ---- reading an answer -------------------------------------------------------------------------------------
-WORD = re.compile(r"[^\W_]+(?:['’\-][^\W_]+)*", re.UNICODE)
+WORD = re.compile(r"[^\W_]+(?:['’\-][^\W_]+|(?<=\d)[.,](?=\d)[^\W_]+)*", re.UNICODE)
 
 
 def words(text):
