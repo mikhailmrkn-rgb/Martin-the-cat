@@ -35,6 +35,13 @@ def test_the_limit_can_be_changed():
     assert confidence.low_ratings("Confidence: 1: 8, 2: 9", below=9) == [1]
 
 
+def test_the_lowest_ratings_are_left_out_when_asked():
+    # "6. (2 - I couldn't find that book)": looking again doesn't help, so it isn't one to check again
+    text = "Confidence: 3: 7, 6: 2, 9: 4, 10: 3"
+    assert confidence.low_ratings(text) == [3, 6, 9, 10]
+    assert confidence.low_ratings(text, floor=4) == [3, 9]
+
+
 @pytest.mark.parametrize("low,words", [([], "your answer"), ([0], "your answer"), ([3], "answer 3"),
                                        ([3, 8], "answers 3 and 8"), ([3, 4, 8], "answers 3, 4 and 8")])
 def test_describing_the_doubted_answers(low, words):

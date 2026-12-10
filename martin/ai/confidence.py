@@ -35,10 +35,12 @@ def ratings(text):
     return found
 
 
-def low_ratings(text, below=8):
-    """Which answers the model itself rated under `below` out of 10: a sorted list of numbers, [0] for an
-    answer without a number, [] when nothing is doubted (or nothing is rated)."""
-    return sorted(n for n, r in ratings(text).items() if r < below)
+def low_ratings(text, below=8, floor=1):
+    """Which answers the model itself rated from `floor` up to (not including) `below` out of 10: a sorted list
+    of numbers, [0] for an answer without a number, [] when nothing is doubted (or nothing is rated). The floor
+    leaves out the lowest ratings: 1 to 3 is how the model says "I couldn't find it" or "I don't know", and
+    looking again can't fix that."""
+    return sorted(n for n, r in ratings(text).items() if floor <= r < below)
 
 
 def describe(low):

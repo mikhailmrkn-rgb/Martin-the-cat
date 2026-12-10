@@ -22,6 +22,9 @@ on:
       thinking:
         description: "Force a thinking level (auto, off, low, high, xhigh); empty: let Martin choose"
         default: ""
+      recheck:
+        description: "off: don't look again at answers rated 4 to 7 out of 10 (to measure its effect); empty: on"
+        default: ""
       harness:
         description: "Branch or commit whose evals/ folder runs the test (so older commits are graded by the same code); empty: each commit's own"
         default: ""
@@ -94,11 +97,13 @@ jobs:
           MODEL: ${{ inputs.model }}
           ONLY: ${{ inputs.only }}
           THINKING: ${{ inputs.thinking }}
+          RECHECK: ${{ inputs.recheck }}
         shell: pwsh
         run: |
           git log -1 --format="commit %H %s"
           $extra = @()
           if ($env:THINKING) { $extra += @("--thinking", $env:THINKING) }
+          if ($env:RECHECK) { $extra += @("--recheck", $env:RECHECK) }
           python -m evals.run_eval --model $env:MODEL --cpu --runs 1 --only $env:ONLY --json eval-result.json --show @extra 2>&1 | Tee-Object -FilePath eval-output.txt
           exit $LASTEXITCODE
         continue-on-error: true

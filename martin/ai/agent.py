@@ -28,18 +28,20 @@ log = logging.getLogger(__name__)
 MAX_STEPS = 8                  # tool rounds for one question with Claude
 LOCAL_STEPS = 16               # ... with the local model: a message with 12 tasks can use a tool for several of them
 KEEP_BEFORE_TOOLS = 120        # text longer than this, written before a tool call, belongs to the answer
-RECHECK_BELOW = 8              # an answer the model rates under this out of 10 gets one more look before it is sent
-RECHECK_KEEPS = 0.6            # ... and if the second look is shorter than this share of the first, the first stays
-TANGLED = "I got a bit tangled up there. Could you say that another way?"
-RECHECK = ("(Check before you finish: you rated {which} below %d out of 10. Go back to exactly those answers. "
-           "Redo the working step by step from the question, and use count_chars, count_words or calculate "
-           "wherever they apply. For a ranking, write the whole order as a numbered list in the direction the "
-           "question asks and read the answer off the right position. If you find a mistake, fix it. If an answer "
-           "can't be checked (a book, a person or a fact you can't find), keep it and keep the honest low rating. "
-           "Then write the COMPLETE final answer again: every task, the same numbering, the ratings brought up to "
-           "date, and nothing about this check.)" % RECHECK_BELOW)
 # ... and so does any text that already answers a numbered task ("3. Dana", "**3. Dana**", "(3) Dana")
 NUMBERED = re.compile(r"(?m)^[ \t>*_#-]*\(?\d+[.)](?=[\s*_])")
+RECHECK_FROM, RECHECK_BELOW = 4, 8   # an answer the model rates 4 to 7 out of 10 gets one more look before it is sent
+RECHECK_KEEPS = 0.6            # ... and if the second look is shorter than this share of the first, the first stays
+NO_CHANGE = re.compile(r"(?is)^\W*(?:no changes?|nothing to change|all (?:of them )?stand)\W*$")
+TANGLED = "I got a bit tangled up there. Could you say that another way?"
+RECHECK = ("(Check before you finish: you were not sure about {which} (you rated %d to %d out of 10). Look again "
+           "at exactly those answers, and only those. Redo the working step by step from the question and use "
+           "count_chars, count_words or calculate wherever they apply; don't search again for something you "
+           "already looked up. For a ranking, write the whole order as a numbered list in the direction the "
+           "question asks and read the answer off the right position. If every one of them stands, reply with only "
+           "the words: No change. If you find a mistake, write the COMPLETE final answer again: every task, the "
+           "same numbering, the ratings brought up to date, and nothing about this check.)"
+           % (RECHECK_FROM, RECHECK_BELOW - 1))
 # A tool call the server didn't catch, which the model wrote out as text (Qwen's XML form)
 XML_CALL = re.compile(r"<tool_call>\s*<function=([\w.\-]+)>(.*?)</function>\s*(?:</tool_call>|$)", re.S)
 XML_PARAM = re.compile(r"<parameter=([\w.\-]+)>\s*(.*?)\s*</parameter>", re.S)
@@ -406,7 +408,8 @@ class Assistant:
                 if not content and any(m.get("role") == "tool" for m in new):
                     content = self._last_word(server, messages, settings, level, kept)    # silent after its tools
                 answer = _join(kept, content)
-                doubts = confidence.low_ratings(answer, RECHECK_BELOW) if first is None and level != "off" else []
+                doubts = confidence.low_ratings(answer, RECHECK_BELOW, RECHECK_FROM) if (
+                    first is None and level != "off" and settings.get("recheck") not in (False, "off")) else []
                 if doubts and content:        # it rated something under 8: it looks at those answers once more
                     first = (answer, len(new))
                     new.append({"role": "assistant", "content": content})
@@ -444,8 +447,8 @@ class Assistant:
                 new.append({"role": "assistant", "content": said})
         if first:
             # the second look is only used when it is a whole answer; the check itself is not part of the history
-            answer = answer if len(answer.strip()) >= RECHECK_KEEPS * len(first[0].strip()) and answer != TANGLED \
-                else first[0]
+            whole = len(answer.strip()) >= RECHECK_KEEPS * len(first[0].strip()) and answer != TANGLED
+            answer = answer if whole and not NO_CHANGE.match(answer) else first[0]
             new = new[:first[1]] + [{"role": "assistant", "content": answer}]
         self.last_turn = {"level": level, "rechecked": bool(first)}   # what the last question got (the eval reads it)
         with self._lock:

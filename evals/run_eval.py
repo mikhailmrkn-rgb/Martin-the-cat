@@ -195,6 +195,8 @@ def settings_from_args(args):
                 "status": "not running"}
     if args.thinking:
         settings["thinking"] = args.thinking
+    if args.recheck:
+        settings["recheck"] = args.recheck
     return settings
 
 
@@ -207,6 +209,8 @@ def main(argv=None, asker=None):
     ap.add_argument("--timeout", type=int, default=7200, help="seconds to wait for one answer")
     ap.add_argument("--thinking", choices=["auto", "off", "low", "high", "xhigh"],
                     help="force a thinking level instead of letting Martin choose")
+    ap.add_argument("--recheck", choices=["on", "off"],
+                    help="off: don't look again at answers the model rated 4 to 7 out of 10 (to measure its effect)")
     ap.add_argument("--json", help="write every answer and score to this file")
     ap.add_argument("--show", action="store_true", help="print every reply in full, with the tools it used")
     args = ap.parse_args(argv)
