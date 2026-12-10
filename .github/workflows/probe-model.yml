@@ -1,0 +1,80 @@
+name: Probe a model
+
+# Prints facts that decide how Martin must talk to a model, read from the real files: the chat template
+# (how thinking is switched and set), the sampling the model ships with (generation_config.json and the
+# GGUF's own metadata) and llama-server's flags. Manual; never gates a release.
+on:
+  workflow_dispatch:
+    inputs:
+      ggufs:
+        description: "GGUF files to read the header of (repo/path, separated by spaces)"
+        default: "unsloth/Qwen4-35B-A3B-GGUF/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf"
+      configs:
+        description: "Repositories whose generation_config.json to print"
+        default: "Qwen/Qwen4-35B-A3B Qwen/Qwen3.5-4B Qwen/Qwen3.5-9B"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      MARTIN_AI_DIR: C:\martin-ai
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read the model headers and configs
+        env:
+          GGUFS: ${{ inputs.ggufs }}
+          CONFIGS: ${{ inputs.configs }}
+        shell: python
+        run: |
+          import json, os, sys, urllib.request
+          sys.path.insert(0, ".")
+          from martin.ai import gguf_peek
+
+          def get(url, first=None, last=None):
+              h = {"User-Agent": "ci"}
+              if first is not None:
+                  h["Range"] = "bytes=%d-%d" % (first, last)
+              with urllib.request.urlopen(urllib.request.Request(url, headers=h), timeout=120) as r:
+                  return r.read()
+
+          for spec in os.environ["GGUFS"].split():
+              owner, repo, path = spec.split("/", 2)
+              url = "https://huggingface.co/%s/%s/resolve/main/%s" % (owner, repo, path)
+              print("\n===== GGUF header: " + spec, flush=True)
+              try:
+                  meta = gguf_peek.peek(url, get)
+              except Exception as e:
+                  print("FAILED:", e)
+                  continue
+              print("complete header:", meta.get("_complete"))
+              for k, v in meta.items():
+                  if k == "tokenizer.chat_template":
+                      continue
+                  if k.startswith("_"):
+                      continue
+                  print("%-55s %s" % (k, str(v)[:160]))
+              print("\n--- chat template (%s) ---" % spec)
+              print(meta.get("tokenizer.chat_template"))
+
+          for repo in os.environ["CONFIGS"].split():
+              print("\n===== generation_config.json: " + repo, flush=True)
+              for name in ("generation_config.json",):
+                  try:
+                      print(get("https://huggingface.co/%s/raw/main/%s" % (repo, name)).decode("utf-8", "replace"))
+                  except Exception as e:
+                      print("FAILED:", e)
+      - name: llama-server flags of the engine Martin uses
+        shell: pwsh
+        run: |
+          python -c "import sys; sys.path.insert(0, '.'); from martin.ai import download, models; download.install_runtime('cpu'); print(models.server_exe('cpu'))"
+          $exe = (python -c "import sys; sys.path.insert(0, '.'); from martin.ai import models; print(models.server_exe('cpu'))")
+          & $exe --version 2>&1 | Select-Object -First 5
+          & $exe --help 2>&1
