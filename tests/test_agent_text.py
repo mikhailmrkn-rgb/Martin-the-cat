@@ -66,3 +66,9 @@ def test_text_before_two_tool_calls_is_all_kept():
 
 def test_the_prompt_says_to_answer_after_the_last_tool_result():
     assert "after the last tool result" in agent.PERSONA
+
+
+def test_a_model_that_says_nothing_after_its_tools_is_asked_for_the_answer():
+    done, _ = run([text("1. $0.20") + tool_call("count_chars", {"text": "x", "char": "r"}), [],
+                   text("1. $0.20\n2. 6 r's\n3. Dana")])
+    assert done == ["1. $0.20\n2. 6 r's\n3. Dana"]        # (what it wrote the first time is not shown twice)

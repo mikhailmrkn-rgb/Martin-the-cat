@@ -353,6 +353,8 @@ class Assistant:
                 answer = _join(kept, content)
                 break
             if not calls:
+                if not content and any(m.get("role") == "tool" for m in new):
+                    content = self._last_word(server, messages, settings, level, kept)    # silent after its tools
                 answer = _join(kept, content)
                 new.append({"role": "assistant", "content": content})
                 break
@@ -378,18 +380,19 @@ class Assistant:
         else:       # out of tool rounds: ask once, without tools, for the answer from what the tools returned
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
-            answer = self._last_word(server, messages, settings, level, kept) or \
-                "I got a bit tangled up there. Could you say that another way?"
-            if not answer.startswith("I got a bit tangled"):
-                new.append({"role": "assistant", "content": answer})
+            said = self._last_word(server, messages, settings, level, kept)
+            answer = _join(kept, said) if said else (kept or "I got a bit tangled up there. Could you say that "
+                                                           "another way?")
+            if said:
+                new.append({"role": "assistant", "content": said})
         self.last_turn = {"level": level}       # what the last question got (the eval and the logs read it)
         with self._lock:
             self._history = _trim(history + new)
         return answer
 
     def _last_word(self, server, messages, settings, level, kept):
-        """The model kept calling tools until it ran out of rounds: one more call, with no tools, tells it to
-        answer now. Returns "" if that fails too."""
+        """The model ran out of tool rounds, or said nothing after its last tool: one more call, with no tools,
+        tells it to answer now. Returns the text it wrote, or "" if that fails too."""
         self.emit("status", "Putting my answer together…")
         messages = messages + [{"role": "user", "content": "(You have used enough tools. Now write the complete "
                                 "final answer to everything I asked, using what the tools returned.)"}]
@@ -398,7 +401,7 @@ class Assistant:
         except (ServerError, OSError) as e:
             log.warning("no final answer after the last tool round: %s", e)
             return ""
-        return _join(kept, strip_think(content)) if not self.cancel.is_set() else ""
+        return strip_think(content) if not self.cancel.is_set() else ""
 
     def _level(self, text, settings, attachments=()):
         """How hard to think about this question (see thinking.py)."""
