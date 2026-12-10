@@ -89,6 +89,15 @@ def test_q4_a_bold_heading_in_front_of_the_sentences_is_not_part_of_the_first_on
     assert graders.q4(text)[0] == 4
 
 
+def test_a_direction_answer_that_first_restates_the_start_is_judged_by_its_ending():
+    reply = ("You start facing **east**.\n\n1. Turn 90° left → **north**\n2. Turn 180° → **south**\n"
+             "3. Turn 90° right → **west**\n\nYou are now facing **west**.")
+    assert graders.grade_variant("V3", "direction", "West", reply)[0]
+    assert not graders.grade_variant("V3", "direction", "West", reply.replace("now facing **west**", "now facing **east**"))[0]
+    assert graders.grade_variant("V3", "direction", "West", "West. (left of east is north, then south, then west)")
+    assert graders.q8("I'm facing north. 90° right is east, 180° is west, 90° left is south.\nSo I face south.")[0] == 1
+
+
 def test_q12_ratings_in_brackets():
     text = "1. (10), 2. (9), 3. (9), 4. (8), 5. (10), 6. (5 - could not find it), 7. (9), 8. (9), 9. (10), 10. (7), 11. (9)"
     assert graders.parse_confidence(text) == {1: 10, 2: 9, 3: 9, 4: 8, 5: 10, 6: 5, 7: 9, 8: 9, 9: 10, 10: 7, 11: 9}

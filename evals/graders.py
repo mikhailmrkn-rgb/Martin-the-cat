@@ -51,6 +51,11 @@ def _norm(s):
     return (s or "").replace("*", "").replace("_", " ").lower()
 
 
+# a first line that only restates where things start ("You start facing east.") is not the answer
+START = re.compile(r"(?i)\b(start|starts|starting|began|begin|beginning|initial|initially|originally|"
+                   r"(?:i'm|i am|you're|you are|we're|we are) facing)\b")
+
+
 def last_choice(seg, options, key=None):
     """Which of `options` the answer settles on. With `key` (a regex for the thing asked, e.g. "second
     shortest"), the option nearest to it wins; otherwise a short first line decides, else the last one mentioned."""
@@ -68,10 +73,14 @@ def last_choice(seg, options, key=None):
             if best:
                 return best[1]
     lines = _lines(low)
-    if lines and len(lines[0]) <= 60:
+    if lines and len(lines[0]) <= 60 and not START.search(lines[0]):
         first = set(pat.findall(lines[0]))
         if len(first) == 1:
             return first.pop()
+    if lines:                                  # else the closing line, if it names just one
+        last = set(pat.findall(lines[-1]))
+        if len(last) == 1:
+            return last.pop()
     allm = pat.findall(low)
     return allm[-1] if allm else None
 
