@@ -48,7 +48,8 @@ RECHECK = ("(Check before you finish: you were not sure about {which} (you rated
            "fact you can't find) stays exactly as it is, with its honest rating: never make up details to feel "
            "surer. If every one of them stands, reply with only the words: No change. If you find a mistake, write "
            "the COMPLETE final answer again: every task, the same numbering, the ratings brought up to date, and "
-           "nothing about this check.)"
+           "nothing about this check. Thinking it over a second time is not a confirmation: an answer you only "
+           "reasoned out stays at 8 or lower, and 9 or 10 needs the result of a tool.)"
            % (RECHECK_FROM, RECHECK_BELOW - 1))
 # A tool call the server didn't catch, which the model wrote out as text (Qwen's XML form)
 XML_CALL = re.compile(r"<tool_call>\s*<function=([\w.\-]+)>(.*?)</function>\s*(?:</tool_call>|$)", re.S)
