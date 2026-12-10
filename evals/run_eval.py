@@ -28,9 +28,10 @@ ROUTER_CHECK = "Hi Martin! Say hello in one short sentence."
 
 
 class Reply:
-    def __init__(self, answer="", seconds=0.0, tools=(), think_chars=0, error=None, info=None):
+    def __init__(self, answer="", seconds=0.0, tools=(), think_chars=0, error=None, info=None, calls=()):
         self.answer, self.seconds, self.tools = answer, seconds, list(tools)
         self.think_chars, self.error, self.info = think_chars, error, info or {}
+        self.calls = list(calls)             # [(tool name, arguments)] in the order they were made
 
 
 class AssistantAsker:
@@ -46,9 +47,11 @@ class AssistantAsker:
         self.assistant = Assistant(self._execute, self._emit)
         self._done = threading.Event()
         self._answer, self._error, self._calls = "", None, []
+        self._args = []
 
     def _execute(self, name, args):
         self._calls.append(name)
+        self._args.append((name, args))
         if name == "web_search":
             return "No results found."
         return self.tools_mod.execute(name, args, self.ctx)
@@ -72,7 +75,7 @@ class AssistantAsker:
                 break
             time.sleep(0.1)
         self._done.clear()
-        self._answer, self._error, self._calls = "", None, []
+        self._answer, self._error, self._calls, self._args = "", None, [], []
         before = self._think_chars()
         t0 = time.monotonic()
         if not self.assistant.ask(text, self.settings):
@@ -82,14 +85,25 @@ class AssistantAsker:
             self._error = "no answer within %d s" % timeout
         info = dict(getattr(self.assistant, "last_turn", None) or {})
         return Reply(self._answer, time.monotonic() - t0, self._calls, self._think_chars() - before,
-                     self._error, info)
+                     self._error, info, self._args)
 
     def close(self):
         self.assistant.shutdown()
 
 
 # ---- one run ------------------------------------------------------------------------------------------------
-def run_once(asker, timeout, only=("main", "variants", "router"), say=print):
+def show_reply(r, say, label):
+    """The whole reply and what led to it, for reading a failed run."""
+    say("    --- %s: %.0f s, thinking %d chars, level %s ---" % (label, r.seconds, r.think_chars,
+                                                                r.info.get("level", "?")))
+    for name, args in r.calls:
+        say("    tool %s %s" % (name, json.dumps(args, ensure_ascii=False)[:300]))
+    for line in (r.answer or "(no answer)").splitlines() or [""]:
+        say("    | " + line)
+    say("    --- end ---")
+
+
+def run_once(asker, timeout, only=("main", "variants", "router"), say=print, show=False):
     out = {}
     if "main" in only:
         r = asker.ask(questions.MAIN_TEST, timeout)
@@ -102,6 +116,8 @@ def run_once(asker, timeout, only=("main", "variants", "router"), say=print):
             g["total"], graders.TOTAL, r.seconds, r.think_chars, ", ".join(r.tools) or "none"))
         if r.error:
             say("    ERROR: %s" % r.error)
+        if show:
+            show_reply(r, say, "main test reply")
         for n, (pts, mx, note) in g["scores"].items():
             if pts < mx:
                 say("    FAILED  Q%-2d %d/%d  (%s)" % (n, pts, mx, note))
@@ -116,7 +132,9 @@ def run_once(asker, timeout, only=("main", "variants", "router"), say=print):
                                     "tools": r.tools, "think_chars": r.think_chars, "error": r.error})
             say("  %s: %s  (%.0f s; tools: %s)  expected %s" % (vid, "PASS" if ok else "FAIL", r.seconds,
                                                               ", ".join(r.tools) or "none", expected))
-            if not ok:
+            if show:
+                show_reply(r, say, vid + " reply")
+            elif not ok:
                 say("      answer: %s" % " ".join((r.answer or "").split())[:200])
     if "router" in only:
         r = asker.ask(ROUTER_CHECK, timeout)
@@ -125,6 +143,8 @@ def run_once(asker, timeout, only=("main", "variants", "router"), say=print):
                          "error": r.error}
         say("  casual chat: %s  (%.0f s, thinking %d chars; it should not think)" % (
             "PASS" if ok else "FAIL", r.seconds, r.think_chars))
+        if show:
+            show_reply(r, say, "casual reply")
     return out
 
 
@@ -185,6 +205,7 @@ def main(argv=None, asker=None):
     ap.add_argument("--thinking", choices=["auto", "off", "low", "high", "xhigh"],
                     help="force a thinking level instead of letting Martin choose")
     ap.add_argument("--json", help="write every answer and score to this file")
+    ap.add_argument("--show", action="store_true", help="print every reply in full, with the tools it used")
     args = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -203,7 +224,7 @@ def main(argv=None, asker=None):
     try:
         for i in range(1, args.runs + 1):
             print("--- run %d of %d ---" % (i, args.runs), flush=True)
-            runs.append(run_once(asker, args.timeout, only, say=lambda s: print(s, flush=True)))
+            runs.append(run_once(asker, args.timeout, only, say=lambda s: print(s, flush=True), show=args.show))
     finally:
         if own:
             asker.close()
