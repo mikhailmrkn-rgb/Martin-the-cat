@@ -26,6 +26,7 @@ from .server import LocalServer, ServerError
 
 log = logging.getLogger(__name__)
 MAX_STEPS = 8
+KEEP_BEFORE_TOOLS = 120        # text longer than this, written before a tool call, belongs to the answer
 KEEP_MESSAGES = 24
 FORGET_AFTER = 30 * 60
 IMAGE_SIDE = 1600              # pictures are shrunk to this many pixels (long side) before the AI sees them
@@ -42,7 +43,8 @@ How to work:
 - When the user asks you to do something on the computer, call the tool that does it. Don't explain how - do it.
 - Never say you did something unless a tool result says it worked. If a tool fails, say so briefly.
 - After using a tool, tell the user in words what you did or found (for a file: its name and where it is). \
-Never answer with just a sound.
+Never answer with just a sound. Write your answer after the last tool result, in one complete message that \
+covers everything the user asked.
 - For current facts, news, prices or anything you're unsure about, use web_search and answer from the results.
 - When the user asks you to search for, google or look something up for them, use search_in_browser.
 - To draw, paint or make a picture, call generate_image with a detailed prompt in English (translate it if the \
@@ -67,6 +69,18 @@ def strip_think(text):
     if "<think>" in text:              # still thinking: show nothing of it
         text = text.split("<think>")[0]
     return text.strip()
+
+
+def _join(kept, text):
+    """What the user reads: the substantial text written before a tool call, then the text after it (unless the
+    model wrote the whole answer again after the call)."""
+    text = text or ""
+    if not kept:
+        return text
+    probe = kept.strip()[:60]
+    if probe and probe in text:
+        return text
+    return (kept.rstrip() + "\n\n" + text).strip() if text else kept.strip()
 
 
 def _trim(history):
@@ -305,20 +319,23 @@ class Assistant:
         schemas = tools.openai_schemas()
         budget = models.CONTEXT_TOKENS - 4096 - len(json.dumps(schemas)) // 3 - len(system) // 3
         answer = ""
+        kept = ""         # what was written before a tool call, when it was a real piece of the answer
         for _ in range(MAX_STEPS):
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
             content, calls = server.chat(messages, schemas, cancel=self.cancel, sampling=settings.get("sampling"),
-                                         on_text=lambda t: self.emit("delta", strip_think(t)),
+                                         on_text=lambda t: self.emit("delta", _join(kept, strip_think(t))),
                                          on_call=lambda name: name in WORKING and self.emit("status", WORKING[name]))
             content = strip_think(content)
             if self.cancel.is_set():
-                answer = content
+                answer = _join(kept, content)
                 break
             if not calls:
-                answer = content
+                answer = _join(kept, content)
                 new.append({"role": "assistant", "content": content})
                 break
+            if len(content) > KEEP_BEFORE_TOOLS:
+                kept = _join(kept, content)
             new.append({"role": "assistant", "content": content,
                         "tool_calls": [{"id": c["id"], "type": "function",
                                         "function": {"name": c["name"], "arguments": c["arguments"]}}

@@ -1,0 +1,54 @@
+"""The text the user reads when the model writes something before it calls a tool."""
+
+from fake_llama import FakeLlama, text, tool_call
+from martin.ai import agent
+from martin.ai import server as server_mod
+
+LONG = ("1. The pen costs $0.20.\n2. There are 6 r's.\n3. Dana.\n4. Seas roll. Sunlight glitters on every single "
+        "gentle wave. Salt fills the air.\n5. 17:15")
+
+
+def run(script, user="Answer these."):
+    fake = FakeLlama(script)
+    done, deltas = [], []
+    try:
+        a = agent.Assistant(lambda name, args: "No results found.", lambda kind, data: (
+            done.append(data) if kind == "done" else deltas.append(data) if kind == "delta" else None))
+        s = server_mod.LocalServer("qwen3.5-4b", use_gpu=False)
+        s.port = fake.port
+        s.running = lambda: True
+        a._local_server = lambda settings: s
+        a.server = s
+        a._run(user, {"brain": "local", "model": "qwen3.5-4b", "cat_name": "Martin", "status": "x", "thinking": "off"})
+        return done, deltas
+    finally:
+        fake.close()
+
+
+def test_answers_written_before_a_tool_call_are_not_lost():
+    done, deltas = run([text(LONG) + tool_call("web_search", {"query": "that book"}),
+                        text("6. I couldn't find that book, so I can't summarize it.")])
+    assert done == [LONG + "\n\n6. I couldn't find that book, so I can't summarize it."]
+    assert deltas[-1] == done[0]                     # the bubble the user watches ends up with all of it
+
+
+def test_a_short_lead_in_before_a_tool_call_is_dropped():
+    done, _ = run([text("Let me look.") + tool_call("web_search", {"query": "x"}), text("It is sunny in Paris.")])
+    assert done == ["It is sunny in Paris."]
+
+
+def test_an_answer_that_is_written_again_after_the_tool_is_not_doubled():
+    done, _ = run([text(LONG) + tool_call("web_search", {"query": "x"}), text(LONG + "\n6. Not found.")])
+    assert done == [LONG + "\n6. Not found."]
+
+
+def test_text_before_two_tool_calls_is_all_kept():
+    a = "First part of the answer, written before looking anything up, long enough to keep: " + "x" * 60
+    b = "Second part of the answer, written between two lookups, also long enough to keep: " + "y" * 60
+    done, _ = run([text(a) + tool_call("web_search", {"query": "1"}), text(b) + tool_call("web_search", {"query": "2"}, call_id="c2"),
+                   text("Done.")])
+    assert done == [a + "\n\n" + b + "\n\nDone."]
+
+
+def test_the_prompt_says_to_answer_after_the_last_tool_result():
+    assert "after the last tool result" in agent.PERSONA
