@@ -157,7 +157,6 @@ def sentences(seg):
 
 def q4(seg):
     ss = sentences(seg)
-    low = (seg or "").lower()
     pts, notes = 0, []
     if len(ss) == 3:
         pts += 1
@@ -167,7 +166,7 @@ def q4(seg):
         pts += 1
     else:
         notes.append("not all start with S")
-    if "water" not in low:
+    if not any("water" in x.lower() for x in ss):          # (restating the rule, 'no "water"', is not using the word)
         pts += 1
     else:
         notes.append("uses 'water'")

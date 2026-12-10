@@ -83,6 +83,14 @@ def test_q4_rules_one_point_each():
     assert graders.q4(ok.replace("single ", ""))[0] == 3                                 # 2nd sentence has 6 words
 
 
+def test_q4_restating_the_rule_is_not_using_the_word():
+    text = ('Three sentences starting with S, no "water", second sentence exactly 7 words:\n'
+            "Surging waves crash against the rocky shores.\nSalty tides ripple through the deep blue.\n"
+            "Sunlight dances on the shimmering surface.")
+    assert graders.q4(text)[0] == 4
+    assert graders.q4(text.replace("shimmering surface", "shimmering water"))[0] == 3
+
+
 def test_q4_a_bold_heading_in_front_of_the_sentences_is_not_part_of_the_first_one():
     text = ("**Ocean sentences**: Surging waves crash against the rocky shores. Salty tides ripple through the deep "
             "blue. Sunlight dances on the shimmering surface.")
