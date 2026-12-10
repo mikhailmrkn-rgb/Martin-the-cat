@@ -92,11 +92,14 @@ jobs:
       - name: Self-test the .exe on a real Windows desktop
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath ".\Martin the Cat.exe" -ArgumentList "--selftest" -PassThru -Wait
+          # Not -Wait: that also waits for every process the app started, and would hang the job if one stays behind.
+          $p = Start-Process -FilePath ".\Martin the Cat.exe" -ArgumentList "--selftest" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); "the self-test did not finish within 10 minutes - stopped it" }
           if (Test-Path selftest-report.txt) { Get-Content selftest-report.txt } else { "no report written" }
           if (Test-Path selftest-home\martin.log) { "---- log ----"; Get-Content selftest-home\martin.log -Tail 60 }
           if (Test-Path selftest-shots.txt) { "---- screenshots (base64 JPEG) ----"; Get-Content selftest-shots.txt }
-          if ($p.ExitCode -ne 0) { throw "self-test failed (exit code $($p.ExitCode))" }
+          if (-not $p.HasExited -or $p.ExitCode -ne 0) { throw "self-test failed (exit code $($p.ExitCode))" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
