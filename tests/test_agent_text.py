@@ -37,6 +37,20 @@ def test_a_short_lead_in_before_a_tool_call_is_dropped():
     assert done == ["It is sunny in Paris."]
 
 
+def test_a_short_numbered_answer_before_a_tool_call_is_kept():
+    # the model answers the tasks it can, then calls a tool for the next one and carries on from the number
+    done, _ = run([text("1. $0.20\n2. Let me count.") + tool_call("count_chars", {"text": "x", "char": "r"}),
+                   text("2. 6 r's\n3. Dana")])
+    assert done == ["1. $0.20\n\n2. 6 r's\n3. Dana"]          # (task 2 is replaced by what came after the tool)
+
+
+def test_a_placeholder_for_a_task_is_replaced_when_the_model_writes_that_task_again():
+    first = "1. $0.20\n2. 6\n3. Dana\n4. I need to search for this.\n5. 17:15"
+    done, _ = run([text(first) + tool_call("web_search", {"query": "x"}),
+                   text("4. I couldn't find it, so I can't summarize it.\n5. 17:15")])
+    assert done == ["1. $0.20\n2. 6\n3. Dana\n\n4. I couldn't find it, so I can't summarize it.\n5. 17:15"]
+
+
 def test_an_answer_that_is_written_again_after_the_tool_is_not_doubled():
     done, _ = run([text(LONG) + tool_call("web_search", {"query": "x"}), text(LONG + "\n6. Not found.")])
     assert done == [LONG + "\n6. Not found."]

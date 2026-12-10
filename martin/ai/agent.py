@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 MAX_STEPS = 8                  # tool rounds for one question with Claude
 LOCAL_STEPS = 16               # ... with the local model: a message with 12 tasks can use a tool for several of them
 KEEP_BEFORE_TOOLS = 120        # text longer than this, written before a tool call, belongs to the answer
+NUMBERED = re.compile(r"(?m)^\s*\d+[.)]\s")       # ... and so does any text that already answers a numbered task
 KEEP_MESSAGES = 24
 FORGET_AFTER = 30 * 60
 IMAGE_SIDE = 1600              # pictures are shrunk to this many pixels (long side) before the AI sees them
@@ -93,6 +94,12 @@ def _join(kept, text):
     probe = kept.strip()[:60]
     if probe and probe in text:
         return text
+    first = re.match(r"\s*(\d+)[.)]\s", text)       # it carries on from task N: that replaces what was written for N
+    hit = re.search(r"(?m)^\s*%s[.)]\s" % first.group(1), kept) if first else None
+    if hit:
+        kept = kept[:hit.start()]
+        if not kept.strip():
+            return text
     return (kept.rstrip() + "\n\n" + text).strip() if text else kept.strip()
 
 
@@ -349,7 +356,7 @@ class Assistant:
                 answer = _join(kept, content)
                 new.append({"role": "assistant", "content": content})
                 break
-            if len(content) > KEEP_BEFORE_TOOLS:
+            if len(content) > KEEP_BEFORE_TOOLS or NUMBERED.search(content):
                 kept = _join(kept, content)
             new.append({"role": "assistant", "content": content,
                         "tool_calls": [{"id": c["id"], "type": "function",
