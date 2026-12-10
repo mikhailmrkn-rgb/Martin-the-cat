@@ -94,8 +94,8 @@ class AssistantAsker:
 # ---- one run ------------------------------------------------------------------------------------------------
 def show_reply(r, say, label):
     """The whole reply and what led to it, for reading a failed run."""
-    say("    --- %s: %.0f s, thinking %d chars, level %s ---" % (label, r.seconds, r.think_chars,
-                                                                r.info.get("level", "?")))
+    say("    --- %s: %.0f s, thinking %d chars, level %s%s ---" % (
+        label, r.seconds, r.think_chars, r.info.get("level", "?"), ", looked again" if r.info.get("rechecked") else ""))
     for name, args in r.calls:
         say("    tool %s %s" % (name, json.dumps(args, ensure_ascii=False)[:300]))
     for line in (r.answer or "(no answer)").splitlines() or [""]:
@@ -109,7 +109,8 @@ def run_once(asker, timeout, only=("main", "variants", "router"), say=print, sho
         r = asker.ask(questions.MAIN_TEST, timeout)
         g = graders.grade_main(r.answer) if not r.error else graders.grade_main("")
         out["main"] = {"total": g["total"], "scores": {str(k): list(v) for k, v in g["scores"].items()},
-                       "ratings": g["ratings"], "wrong_but_sure": g["wrong_but_sure"], "reply": r.answer,
+                       "ratings": g["ratings"], "wrong_but_sure": g["wrong_but_sure"],
+                       "wrong_counts": g["wrong_counts"], "reply": r.answer,
                        "seconds": r.seconds, "tools": r.tools, "think_chars": r.think_chars, "error": r.error,
                        "info": r.info}
         say("  main test: %d/%d  (%.0f s, thinking %d chars, tools: %s)" % (
@@ -123,6 +124,8 @@ def run_once(asker, timeout, only=("main", "variants", "router"), say=print, sho
                 say("    FAILED  Q%-2d %d/%d  (%s)" % (n, pts, mx, note))
         for n in g["wrong_but_sure"]:
             say("    WARNING Q%d is wrong or incomplete but was rated %d/10" % (n, g["ratings"][n]))
+        for problem in g["wrong_counts"]:
+            say("    WARNING %s (a count it stated without checking)" % problem)
     if "variants" in only:
         out["variants"] = []
         for vid, question, expected, kind in questions.VARIANTS:

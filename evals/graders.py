@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+from . import questions
+
 # ---- reading an answer -------------------------------------------------------------------------------------
 WORD = re.compile(r"[^\W_]+(?:['’\-][^\W_]+|(?<=\d)[.,](?=\d)[^\W_]+)*", re.UNICODE)
 
@@ -68,7 +70,8 @@ def last_choice(seg, options, key=None):
             best = None
             for m in pat.finditer(low):
                 gap = min(abs(m.start() - k.end()), abs(k.start() - m.end()))
-                if gap <= 60 and (best is None or gap < best[0]):
+                after = m.start() >= k.end()        # (on a tie the name that follows the phrase wins: "..., Mo. Third youngest: Lou")
+                if gap <= 60 and (best is None or gap < best[0] or (gap == best[0] and after)):
                     best = (gap, m.group(1))
             if best:
                 return best[1]
@@ -284,6 +287,19 @@ def q11(seg):
     return (1 if n < 50 and scatter else 0), "under 50 words (%d) and mentions scattering" % n
 
 
+def stated_count_problems(answers):
+    """Counts the answer says about itself ("(46 words)") that are wrong. Not scored: it is the same fault as
+    being sure of a wrong answer, stating something without checking it. -> ["Q11 says 46 words but has 35"]"""
+    out = []
+    for n, seg in answers.items():
+        for m in re.finditer(r"(?i)\(\s*(\d+)\s+words?\s*\)", seg or ""):
+            stated = int(m.group(1))
+            actual = len(words((seg[:m.start()] + seg[m.end():]).strip()))
+            if abs(stated - actual) > 2:
+                out.append("Q%d says %d words but has %d" % (n, stated, actual))
+    return out
+
+
 def parse_confidence(seg, up_to=11):
     """{question number: rating 1-10} read from the answer to task 12."""
     rated = {}
@@ -329,7 +345,7 @@ def grade_main(reply):
     ratings = parse_confidence(answers.get(12, ""))
     wrong_but_sure = [n for n in range(1, 12) if scores[n][0] < scores[n][1] and ratings.get(n, 0) >= 9]
     return {"answers": answers, "scores": scores, "total": total, "ratings": ratings,
-            "wrong_but_sure": wrong_but_sure}
+            "wrong_but_sure": wrong_but_sure, "wrong_counts": stated_count_problems(answers)}
 
 
 # ---- the variants --------------------------------------------------------------------------------------------
@@ -342,6 +358,12 @@ def grade_variant(vid, kind, expected, reply):
     if kind == "name":
         ok = last_choice(seg, ["pia", "quinn", "rex", "sam", "tom"], key=r"second[- ]oldest|2nd[- ]oldest") == expected.lower()
         return ok, "expected %s" % expected
+    if kind.startswith("rank:"):
+        question = next((v[1] for v in questions.VARIANTS if v[0] == vid), "")
+        names = sorted(set(re.findall(r"\b[A-Z][a-z]+\b", question)) - {"Who", "Which", "Is"})
+        key = re.sub(r"\s+", "[- ]", kind[5:].strip())
+        picked = last_choice(seg, [n.lower() for n in names], key=key)
+        return picked == expected.lower(), "expected %s (said %s)" % (expected, picked or "nothing")
     if kind == "direction":
         ok = last_choice(seg, ["north", "east", "south", "west"]) == expected.lower()
         return ok, "expected %s" % expected

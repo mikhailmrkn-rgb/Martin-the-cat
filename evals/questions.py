@@ -32,4 +32,11 @@ VARIANTS = [
     ("V3", "I'm facing east. I turn 90° left, then turn 180°, then turn 90° right. Which direction am I facing?",
      "West", "direction"),
     ("V4", "Write one sentence about mountains with exactly 9 words.", "9 words", "nine_words"),
+    # ranking: the position is counted from the end the question names ("rank:<what the question asks for>")
+    ("R1", "Max is faster than Leo. Leo is faster than Nia. Oz is slower than Nia. Who is the second slowest?",
+     "Nia", "rank:second slowest"),
+    ("R2", "Kim is younger than Lou. Mo is older than Lou. Ned is younger than Kim. Who is the third youngest?",
+     "Lou", "rank:third youngest"),
+    ("R3", "Ada is taller than Bo. Cy is taller than Ada. Di is shorter than Bo. Who is the second tallest?",
+     "Ada", "rank:second tallest"),
 ]

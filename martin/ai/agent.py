@@ -21,13 +21,23 @@ import re
 import threading
 import time
 
-from . import models, office, thinking, tools
+from . import confidence, models, office, thinking, tools
 from .server import LocalServer, ServerError
 
 log = logging.getLogger(__name__)
 MAX_STEPS = 8                  # tool rounds for one question with Claude
 LOCAL_STEPS = 16               # ... with the local model: a message with 12 tasks can use a tool for several of them
 KEEP_BEFORE_TOOLS = 120        # text longer than this, written before a tool call, belongs to the answer
+RECHECK_BELOW = 8              # an answer the model rates under this out of 10 gets one more look before it is sent
+RECHECK_KEEPS = 0.6            # ... and if the second look is shorter than this share of the first, the first stays
+TANGLED = "I got a bit tangled up there. Could you say that another way?"
+RECHECK = ("(Check before you finish: you rated {which} below %d out of 10. Go back to exactly those answers. "
+           "Redo the working step by step from the question, and use count_chars, count_words or calculate "
+           "wherever they apply. For a ranking, write the whole order as a numbered list in the direction the "
+           "question asks and read the answer off the right position. If you find a mistake, fix it. If an answer "
+           "can't be checked (a book, a person or a fact you can't find), keep it and keep the honest low rating. "
+           "Then write the COMPLETE final answer again: every task, the same numbering, the ratings brought up to "
+           "date, and nothing about this check.)" % RECHECK_BELOW)
 # ... and so does any text that already answers a numbered task ("3. Dana", "**3. Dana**", "(3) Dana")
 NUMBERED = re.compile(r"(?m)^[ \t>*_#-]*\(?\d+[.)](?=[\s*_])")
 # A tool call the server didn't catch, which the model wrote out as text (Qwen's XML form)
@@ -67,8 +77,16 @@ short working. Use calculate for arithmetic you're not sure of.
 by step and write down each step (the list in order, the way you face after each turn...). Before you reply, \
 re-read the question and check that your final answer agrees with your working; if it doesn't, fix the answer. \
 Then state the final answer clearly.
+- "Who is the Nth tallest / shortest / oldest / youngest / fastest / slowest ...?": first write the complete order \
+as a numbered list, one name per line, in the SAME direction the question asks (shortest first for "second \
+shortest", youngest first for "third youngest"). Check every fact you were given against the list. Then answer with \
+the name on the line whose number is N, and say that number ("2nd shortest: Dana").
 - When a text must follow rules (an exact number of words or sentences, a first letter, words to avoid): write a \
-draft, check it with count_words, rewrite it until every rule holds, and reply with only the final text.
+draft, check it with count_words, rewrite it until every rule holds, and reply with only the final text. Never \
+write a count (words, letters, items) in your answer unless a tool gave you that number; to be sure a limit is \
+met, check with count_words and leave the number out.
+- Before you send an answer, read each sentence once more. If one is unclear, or doesn't agree with your working, \
+rewrite it in plain words.
 - When asked how sure you are, give each answer a number from 1 to 10. Use 9 or 10 only for an answer that a tool \
 or a second check confirmed. An answer you only reasoned out is at most 8, a fact you can't check at most 6. If \
 you don't recognise something (a book, a person, an event), say so plainly and never make up what it is about.
@@ -372,6 +390,7 @@ class Assistant:
         budget = context - thinking.reply_tokens(level, context) - len(json.dumps(schemas)) // 3 - len(system) // 3
         answer = ""
         kept = ""         # what was written before a tool call, when it was a real piece of the answer
+        first = None      # (the answer, where it sits in `new`) once the model has doubted it and looked again
         for _ in range(LOCAL_STEPS):
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
@@ -387,6 +406,14 @@ class Assistant:
                 if not content and any(m.get("role") == "tool" for m in new):
                     content = self._last_word(server, messages, settings, level, kept)    # silent after its tools
                 answer = _join(kept, content)
+                doubts = confidence.low_ratings(answer, RECHECK_BELOW) if first is None and level != "off" else []
+                if doubts and content:        # it rated something under 8: it looks at those answers once more
+                    first = (answer, len(new))
+                    new.append({"role": "assistant", "content": content})
+                    new.append({"role": "user", "content": RECHECK.format(which=confidence.describe(doubts))})
+                    kept = ""
+                    self.emit("status", "Checking the answers I wasn't sure about…")
+                    continue
                 new.append({"role": "assistant", "content": content})
                 break
             if len(content) > KEEP_BEFORE_TOOLS or NUMBERED.search(content):
@@ -412,11 +439,15 @@ class Assistant:
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
             said = self._last_word(server, messages, settings, level, kept)
-            answer = _join(kept, said) if said else (kept or "I got a bit tangled up there. Could you say that "
-                                                           "another way?")
+            answer = _join(kept, said) if said else (kept or TANGLED)
             if said:
                 new.append({"role": "assistant", "content": said})
-        self.last_turn = {"level": level}       # what the last question got (the eval and the logs read it)
+        if first:
+            # the second look is only used when it is a whole answer; the check itself is not part of the history
+            answer = answer if len(answer.strip()) >= RECHECK_KEEPS * len(first[0].strip()) and answer != TANGLED \
+                else first[0]
+            new = new[:first[1]] + [{"role": "assistant", "content": answer}]
+        self.last_turn = {"level": level, "rechecked": bool(first)}   # what the last question got (the eval reads it)
         with self._lock:
             self._history = _trim(history + new)
         return answer

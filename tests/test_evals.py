@@ -189,10 +189,28 @@ def test_q12_needs_every_answer_rated():
     ("V1", "There are 9 s's.", True), ("V1", "mississippi has 4 and assessments 5, so 9", True), ("V1", "There are 8.", False),
     ("V2", "Pia", True), ("V2", "Tom > Pia > Quinn > Rex > Sam. Pia is the second oldest.", True), ("V2", "Quinn", False),
     ("V3", "West", True), ("V3", "East", False),
-    ("V4", "Tall mountains rise above the quiet green valleys below.", True), ("V4", "Mountains are tall.", False)])
+    ("V4", "Tall mountains rise above the quiet green valleys below.", True), ("V4", "Mountains are tall.", False),
+    ("R1", "Fastest first: Max, Leo, Nia, Oz. The second slowest is Nia.", True),
+    ("R1", "1. Oz (slowest) 2. Nia 3. Leo 4. Max. Second slowest: Nia", True), ("R1", "Oz", False),
+    ("R1", "The second slowest is Leo.", False),
+    ("R2", "Youngest first: Ned, Kim, Lou, Mo. Third youngest: Lou", True), ("R2", "The third youngest is Kim.", False),
+    ("R3", "Cy > Ada > Bo > Di, so the second tallest is Ada.", True), ("R3", "Second tallest: Bo", False)])
 def test_variants(vid, reply, ok):
-    kind, expected = {"V1": ("number", "9"), "V2": ("name", "Pia"), "V3": ("direction", "West"), "V4": ("nine_words", "")}[vid]
-    assert graders.grade_variant(vid, kind, expected, reply)[0] is ok
+    spec = {v[0]: v for v in questions.VARIANTS}[vid]
+    assert graders.grade_variant(vid, spec[3], spec[2], reply)[0] is ok
+
+
+def test_the_ranking_variants_have_the_answers_the_task_gives():
+    spec = {v[0]: (v[2], v[3]) for v in questions.VARIANTS}
+    assert spec["R1"] == ("Nia", "rank:second slowest") and spec["R2"] == ("Lou", "rank:third youngest")
+    assert spec["R3"] == ("Ada", "rank:second tallest")
+
+
+def test_a_count_the_answer_states_about_itself_is_checked_but_not_scored():
+    answer = GOOD.replace("11.", "11. Sunlight scatters blue light most. (46 words)", 1) if "11." in GOOD else GOOD
+    g = graders.grade_main(answer)
+    assert any("says 46 words" in p for p in g["wrong_counts"])
+    assert graders.stated_count_problems({11: "Blue light scatters most. (5 words)"}) == []
 
 
 # ---- the runner ------------------------------------------------------------------------------------------------
@@ -211,7 +229,8 @@ class FakeAsker:
             return run_eval.Reply(BAD if self.bad else GOOD, 12.0, ["count_chars"], 5000)
         if text == run_eval.ROUTER_CHECK:
             return run_eval.Reply("Hello!", 1.0, [], 900 if self.thinking_in_chat else 0)
-        answers = {"V1": "9", "V2": "Pia", "V3": "West", "V4": "Tall mountains rise above the quiet green valleys below."}
+        answers = {"V1": "9", "V2": "Pia", "V3": "West", "V4": "Tall mountains rise above the quiet green valleys below.",
+                   "R1": "Nia", "R2": "Lou", "R3": "Ada"}
         for vid, q, _e, _k in questions.VARIANTS:
             if q == text:
                 return run_eval.Reply(answers[vid], 3.0, [], 100)
@@ -222,9 +241,10 @@ def test_runner_asks_the_main_test_as_one_message_and_each_variant_alone(capsys)
     fake = FakeAsker()
     assert run_eval.main(["--runs", "3"], asker=fake) == 0
     assert fake.asked.count(questions.MAIN_TEST) == 3
-    assert [q for q in fake.asked if q != questions.MAIN_TEST][:5] == [v[1] for v in questions.VARIANTS] + [run_eval.ROUTER_CHECK]
+    asked = [q for q in fake.asked if q != questions.MAIN_TEST]
+    assert asked[:len(questions.VARIANTS) + 1] == [v[1] for v in questions.VARIANTS] + [run_eval.ROUTER_CHECK]
     out = capsys.readouterr().out
-    assert "main test scores: 20, 20, 20" in out and "variants passed: 12 of 12" in out and "RESULT: PASS" in out
+    assert "main test scores: 20, 20, 20" in out and "variants passed: 21 of 21" in out and "RESULT: PASS" in out
 
 
 def test_runner_reports_what_failed_and_exits_1(capsys, tmp_path):
