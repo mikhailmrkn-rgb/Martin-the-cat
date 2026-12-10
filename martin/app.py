@@ -598,7 +598,7 @@ class MartinTheCatApp(QObject):
         cfg = self.config
         return {"brain": cfg["brain"], "model": cfg["model"], "use_gpu": cfg["use_gpu"],
                 "variant": cfg["llama_variant"], "api_key": winapi.unprotect(cfg["api_key"]),
-                "cat_name": cfg["cat_name"], "status": self.status_text()}
+                "cat_name": cfg["cat_name"], "status": self.status_text(), "thinking": cfg["thinking"]}
 
     def can_show(self):
         """Martin can press real buttons and type (Windows only)."""

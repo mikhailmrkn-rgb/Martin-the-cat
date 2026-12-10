@@ -201,3 +201,22 @@ def test_a_forced_level_beats_the_router():
             {"enable_thinking": True, "reasoning_effort": "high"}, {"enable_thinking": False}]
     finally:
         fake.close()
+
+
+def test_the_thinking_setting_defaults_to_auto_and_is_checked(tmp_path):
+    from martin import config
+    path = tmp_path / "config.json"
+    assert config.Config(str(path)).data["thinking"] == "auto"
+    path.write_text('{"thinking": "off"}', encoding="utf-8")
+    assert config.Config(str(path)).data["thinking"] == "off"
+    path.write_text('{"thinking": "very hard"}', encoding="utf-8")
+    assert config.Config(str(path)).data["thinking"] == "auto"
+
+
+def test_auto_means_let_martin_choose():
+    fake = FakeLlama([reply("a")])
+    try:
+        run_assistant(fake, "How many legs has a cat?", {"thinking": "auto"})
+        assert thinking_asked(fake) == [True]
+    finally:
+        fake.close()

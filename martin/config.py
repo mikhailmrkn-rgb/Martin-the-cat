@@ -25,6 +25,7 @@ DEFAULTS = {
     "brain": "local",            # "local" (AI model on this PC) or "claude" (API key)
     "model": "qwen3.5-4b",       # which local model (see ai/models.py)
     "use_gpu": True,
+    "thinking": "auto",          # how hard the local model thinks: "auto" (Martin chooses per question), or always "off", "low", "high", "xhigh"
     "llama_variant": "",         # llama.cpp build that worked here ("vulkan" or "cpu")
     "allow_commands": True,      # Martin may run PowerShell commands (always asks first)
     "api_key": "",               # Claude key, stored encrypted with Windows DPAPI (see winapi.protect)
@@ -87,6 +88,8 @@ class Config:
         if d.get("llama_variant") not in ("", "vulkan", "cpu"):
             d["llama_variant"] = ""
         d["use_gpu"] = bool(d.get("use_gpu", True))
+        if d.get("thinking") not in ("auto", "off", "low", "high", "xhigh"):
+            d["thinking"] = "auto"
         d["allow_commands"] = bool(d.get("allow_commands", True))
         d["toy"] = bool(d.get("toy", True))
         d["show_actions"] = bool(d.get("show_actions", True))
