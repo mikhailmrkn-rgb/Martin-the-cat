@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import download, models
+from . import download, models, thinking as thinking_mod
 
 log = logging.getLogger(__name__)
 IS_WINDOWS = sys.platform == "win32"
@@ -78,7 +78,8 @@ class LocalServer:
         self.lock = threading.RLock()
         self.log_path = os.path.join(models.ai_dir(), "server.log")
         self.vision = False           # True once it runs with the picture reader
-        self.reasoning_chars = 0      # "thinking" text the model streamed (it should stay 0: thinking is off)
+        self.reasoning_chars = 0      # all the "thinking" text the model has streamed so far
+        self.last_call = {}           # how the last chat() ended: {"level", "reasoning_chars", "finish"}
         self.had_eyes = False
 
     @property
@@ -168,7 +169,7 @@ class LocalServer:
         exe = models.server_exe(variant)
         self.port = _free_port()
         cmd = [exe, "-m", models.model_path(self.model_key), "--jinja",
-               "-c", str(models.CONTEXT_TOKENS), "--host", "127.0.0.1", "--port", str(self.port)]
+               "-c", str(models.context_for(self.model_key)), "--host", "127.0.0.1", "--port", str(self.port)]
         layers = models.spec(self.model_key, "ngl", 99)     # None: let llama.cpp fit the model to the memory
         if not gpu:
             cmd += ["-ngl", "0"]
@@ -231,14 +232,21 @@ class LocalServer:
             self.stop()
 
     # ---- chatting ------------------------------------------------------------------
-    def chat(self, messages, tools, on_text=None, sampling=None, max_tokens=4096, cancel=None, on_call=None):
+    def chat(self, messages, tools, on_text=None, sampling=None, max_tokens=None, cancel=None, on_call=None,
+             thinking="off", on_think=None):
         """One streamed chat completion. Returns (text, tool_calls) where tool_calls
         is a list of {"id", "name", "arguments"(str)}. on_call(name) is told as soon as
-        the model starts writing a tool call (writing a whole document takes a while)."""
+        the model starts writing a tool call (writing a whole document takes a while).
+        `thinking` is how hard the model thinks first (see thinking.py); on_think() is told when it starts.
+        How the call ended is left in self.last_call: finish == "length" means the reply hit max_tokens."""
         self.last_used = time.monotonic()
+        level = thinking_mod.effective(self.model_key, thinking)
+        if max_tokens is None:
+            max_tokens = thinking_mod.reply_tokens(level, models.context_for(self.model_key))
         body = {"messages": messages, "stream": True, "max_tokens": max_tokens,
-                "chat_template_kwargs": {"enable_thinking": False}}
-        body.update(sampling or models.sampling_for(self.model_key))
+                "chat_template_kwargs": thinking_mod.template_kwargs(self.model_key, level)}
+        body.update(sampling or models.sampling_for(self.model_key, level))
+        finish, thought_here = None, 0
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -270,7 +278,11 @@ class LocalServer:
                     delta = choice.get("delta") or {}
                     thought = delta.get("reasoning_content")
                     if thought:
+                        if not thought_here and on_think:
+                            on_think()
+                        thought_here += len(thought)
                         self.reasoning_chars += len(thought)
+                    finish = choice.get("finish_reason") or finish
                     piece = delta.get("content")
                     if piece:
                         text += piece
@@ -288,6 +300,7 @@ class LocalServer:
                         if fn.get("arguments"):
                             slot["arguments"] += fn["arguments"]
         self.last_used = time.monotonic()
+        self.last_call = {"level": level, "reasoning_chars": thought_here, "finish": finish}
         out = []
         for i, c in sorted(calls.items()):
             out.append({"id": c["id"] or "call_%d_%d" % (int(time.time() * 1000), i),

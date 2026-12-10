@@ -27,7 +27,10 @@ class FakeLlama:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 for d in deltas:
-                    chunk = {"choices": [{"index": 0, "delta": d}]}
+                    if "_finish" in d:      # the last chunk of a reply says why it ended ("stop", "length")
+                        chunk = {"choices": [{"index": 0, "delta": {}, "finish_reason": d["_finish"]}]}
+                    else:
+                        chunk = {"choices": [{"index": 0, "delta": d}]}
                     self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
                 self.wfile.write(b"data: [DONE]\n\n")
 

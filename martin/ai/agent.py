@@ -21,7 +21,7 @@ import re
 import threading
 import time
 
-from . import models, office, tools
+from . import models, office, thinking, tools
 from .server import LocalServer, ServerError
 
 log = logging.getLogger(__name__)
@@ -65,7 +65,10 @@ LOCAL_SYSTEM = PERSONA + "\n\nRight now: {now}. Timer: {status}."
 
 
 def strip_think(text):
-    text = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S)
+    text = text or ""
+    if "</think>" in text and "<think>" not in text:       # the template opened it: the thinking has no start tag
+        text = text.split("</think>")[-1]
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     if "<think>" in text:              # still thinking: show nothing of it
         text = text.split("<think>")[0]
     return text.strip()
@@ -234,6 +237,7 @@ class Assistant:
         self._claude_history = []
         self._claude_system = None
         self._last = 0.0
+        self.last_turn = {}
         self._lock = threading.Lock()
 
     # ---- control ------------------------------------------------------------------
@@ -317,15 +321,16 @@ class Assistant:
             history = list(self._history)
         new = [{"role": "user", "content": self._user_content(text, attachments, server.vision, _openai_pictures)}]
         schemas = tools.openai_schemas()
-        budget = models.CONTEXT_TOKENS - 4096 - len(json.dumps(schemas)) // 3 - len(system) // 3
+        key = settings["model"]
+        level = thinking.effective(key, self._level(text, settings, attachments))
+        context = models.context_for(key)
+        budget = context - thinking.reply_tokens(level, context) - len(json.dumps(schemas)) // 3 - len(system) // 3
         answer = ""
         kept = ""         # what was written before a tool call, when it was a real piece of the answer
         for _ in range(MAX_STEPS):
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
-            content, calls = server.chat(messages, schemas, cancel=self.cancel, sampling=settings.get("sampling"),
-                                         on_text=lambda t: self.emit("delta", _join(kept, strip_think(t))),
-                                         on_call=lambda name: name in WORKING and self.emit("status", WORKING[name]))
+            content, calls = self._chat(server, messages, schemas, settings, level, kept)
             content = strip_think(content)
             if self.cancel.is_set():
                 answer = _join(kept, content)
@@ -355,9 +360,32 @@ class Assistant:
                      ", ".join(os.path.basename(p) for p in pictures)}]})
         else:
             answer = "I got a bit tangled up there. Could you say that another way?"
+        self.last_turn = {"level": level}       # what the last question got (the eval and the logs read it)
         with self._lock:
             self._history = _trim(history + new)
         return answer
+
+    def _level(self, text, settings, attachments=()):
+        """How hard to think about this question (see thinking.py)."""
+        forced = settings.get("thinking")
+        return forced if forced in thinking.LEVELS else "high"
+
+    def _chat(self, server, messages, schemas, settings, level, kept=""):
+        """One call to the local model. If it ran out of room while still thinking (so it said nothing at
+        all), it is asked again without thinking, so the user always gets an answer."""
+        def ask(lvl):
+            return server.chat(messages, schemas, cancel=self.cancel, sampling=settings.get("sampling"), thinking=lvl,
+                               on_think=lambda: self.emit("status", "Thinking hard…"),
+                               on_text=lambda t: self.emit("delta", _join(kept, strip_think(t))),
+                               on_call=lambda name: name in WORKING and self.emit("status", WORKING[name]))
+        content, calls = ask(level)
+        last = getattr(server, "last_call", None) or {}
+        if level != "off" and not calls and not strip_think(content) and last.get("finish") == "length" \
+                and not self.cancel.is_set():
+            log.warning("thinking used up all %s tokens without an answer; asking again without it", last)
+            self.emit("status", "That took too long to think through - answering quickly…")
+            content, calls = ask("off")
+        return content, calls
 
     @staticmethod
     def _user_content(text, attachments, can_see, pictures_fn):

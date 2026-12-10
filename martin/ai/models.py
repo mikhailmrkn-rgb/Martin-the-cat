@@ -16,6 +16,16 @@ LLAMA_BUILD = "b13111"    # (b12969 is the first with Qwen4; Windows zips: llama
 LLAMA_URL = "https://github.com/ggml-org/llama.cpp/releases/download/{build}/llama-{build}-bin-win-{variant}-x64.zip"
 LLAMA_VARIANTS = ("vulkan", "cpu")
 
+# Qwen's recommended settings for chatting without "thinking" (much faster on a PC).
+SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0}
+# ...and for thinking (Qwen's recipe: a lower temperature keeps long reasoning from wandering).
+THINK_SAMPLING = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
+# Qwen4 ships its own: generation_config.json says temperature 1.0, top_k 20, top_p 0.95 (the GGUF's
+# general.sampling.* say the same). llama-server's own defaults differ (0.8, 40, 0.95 and min_p 0.05), so the
+# model's values are sent with every request instead of being left to it. Never greedy: it loops when thinking.
+QWEN4_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
+CONTEXT_TOKENS = 16384    # room for a picture or a document plus the conversation (the default; see context_for)
+
 # Qwen3.5 small models: strong tool calling for their size, many languages, Apache-2.0.
 # Files are Q4_K_M GGUF quantizations; `file` is the expected name, but the exact
 # name is looked up in the repo first (repos sometimes rename files).
@@ -28,6 +38,7 @@ MODELS = {
         "ram_gb": 8,
         "about": "Smart and quick on most PCs from the last ~6 years.",
         "mmproj_gb": 0.7,
+        "thinking": "switch",               # its template thinks when enable_thinking is true
     },
     "qwen3.5-2b": {
         "label": "Qwen3.5 2B - lighter",
@@ -37,6 +48,7 @@ MODELS = {
         "ram_gb": 4,
         "about": "For older or low-memory PCs. Faster, but makes more mistakes.",
         "mmproj_gb": 0.7,
+        "thinking": "switch",               # its template thinks when enable_thinking is true
     },
     # Qwen4 35B-A3B: a mixture of experts. 35 billion parameters is the name, but the whole thing is huge
     # (about 35 GB at 4 bits, in two files that llama.cpp reads as one) and only 3 billion work on each word,
@@ -55,8 +67,11 @@ MODELS = {
                  "enormous download, for a PC with 40 GB of memory or more.",
         "mmproj_gb": 0.9,
         "ngl": None,                        # no -ngl: llama.cpp fits the model to the memory it finds
-        "args": ["--reasoning", "off", "--fit-target", "2048"],   # no thinking (slow); keep 2 GB of video memory
+        "args": ["--fit-target", "2048"],   # keep 2 GB of video memory. (No --reasoning flag: Martin chooses per question)
         "load_timeout": 1200,               # reading 35 GB from a hard disk takes minutes
+        "thinking": "effort",               # its template takes reasoning_effort: xhigh, high, low or off
+        "context": 32768,                   # thinking needs room (its memory per token is small)
+        "sampling": QWEN4_SAMPLING,
     },
     "qwen4-35b-a3b-3bit": {
         "label": "Qwen4 35B-A3B - squeezed",
@@ -69,8 +84,11 @@ MODELS = {
         "about": "The same brain squeezed to 3 bits: a bit less exact, and a PC with 32 GB of memory is enough.",
         "mmproj_gb": 0.9,
         "ngl": None,
-        "args": ["--reasoning", "off", "--fit-target", "2048"],
+        "args": ["--fit-target", "2048"],
         "load_timeout": 1200,
+        "thinking": "effort",
+        "context": 32768,
+        "sampling": QWEN4_SAMPLING,
     },
     "qwen3.5-9b": {
         "label": "Qwen3.5 9B - stronger",
@@ -80,6 +98,7 @@ MODELS = {
         "ram_gb": 16,
         "about": "Best answers. Needs a gaming graphics card or a fast PC with 16 GB of memory.",
         "mmproj_gb": 0.9,
+        "thinking": "switch",               # its template thinks when enable_thinking is true
     },
 }
 for _key in ("qwen4-35b-a3b-3bit", "qwen4-35b-a3b"):       # (listed last: they are the heaviest)
@@ -90,17 +109,19 @@ QUANT = "Q4_K_M"
 # separate download. F16 is the usual choice; the exact name is looked up in the repo.
 MMPROJ_FILE = "mmproj-F16.gguf"
 
-# Qwen's recommended settings for chatting without "thinking" (much faster on a PC).
-SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0}
-CONTEXT_TOKENS = 16384    # room for a picture or a document plus the conversation
 
 
 def spec(key, field, default=None):
     return MODELS[key].get(field, default)
 
 
-def sampling_for(key):
-    return spec(key, "sampling") or SAMPLING
+def sampling_for(key, level="off"):
+    """The sampling settings for a model. Thinking (any level but "off") has its own recipe."""
+    return spec(key, "sampling") or (SAMPLING if level == "off" else THINK_SAMPLING)
+
+
+def context_for(key):
+    return spec(key, "context", CONTEXT_TOKENS)
 
 
 def quant_for(key):

@@ -425,7 +425,9 @@ def test_the_big_models_are_listed_last_and_look_right():
     for key in keys[-2:]:
         big = models.MODELS[key]
         assert big["ram_gb"] >= 32 and big["arch"] == "qwen4exp" and big["ngl"] is None and big["load_timeout"] > 600
-        assert big["quant"].lower() in big["file"].lower() and models.sampling_for(key) == models.SAMPLING
+        assert big["quant"].lower() in big["file"].lower()
+        assert models.sampling_for(key) == models.sampling_for(key, "high") == models.QWEN4_SAMPLING   # the model's own
+        assert "--reasoning" not in big["args"] and big["thinking"] == "effort" and models.context_for(key) >= 32768
     assert models.MODELS["qwen4-35b-a3b-3bit"]["size_gb"] < models.MODELS["qwen4-35b-a3b"]["size_gb"]
     assert models.quant_for("qwen3.5-4b") == "Q4_K_M"
 
@@ -547,7 +549,8 @@ def test_each_model_starts_with_its_own_arguments(aidir, monkeypatch):
     big = _launch(monkeypatch, aidir, "qwen4-35b-a3b", True)
     assert big[big.index("-m") + 1].endswith("00001-of-00002.gguf")     # llama.cpp finds the second part itself
     assert "-ngl" not in big                                  # llama.cpp fits it to the memory by itself
-    assert big[big.index("--reasoning") + 1] == "off" and big[big.index("--fit-target") + 1] == "2048"
+    assert "--reasoning" not in big and big[big.index("--fit-target") + 1] == "2048"      # thinking is chosen per request
+    assert big[big.index("-c") + 1] == "32768" and small[small.index("-c") + 1] == "16384"
     cpu = _launch(monkeypatch, aidir, "qwen4-35b-a3b", False)
     assert cpu[cpu.index("-ngl") + 1] == "0"
     eyes = _launch(monkeypatch, aidir, "qwen4-35b-a3b", True, vision=True)
