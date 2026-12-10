@@ -83,6 +83,17 @@ def test_q4_rules_one_point_each():
     assert graders.q4(ok.replace("single ", ""))[0] == 3                                 # 2nd sentence has 6 words
 
 
+def test_q4_a_bold_heading_in_front_of_the_sentences_is_not_part_of_the_first_one():
+    text = ("**Ocean sentences**: Surging waves crash against the rocky shores. Salty tides ripple through the deep "
+            "blue. Sunlight dances on the shimmering surface.")
+    assert graders.q4(text)[0] == 4
+
+
+def test_q12_a_range_shares_one_rating():
+    rated = graders.parse_confidence("1-4: 9, 5: 8, 6: 3, 7: 9, 8: 10, 9: 9, 10: 9, 11: 10, 12: 10")
+    assert rated[1] == rated[2] == rated[3] == rated[4] == 9 and len(rated) == 11
+
+
 def test_q4_ignores_a_note_line_and_a_lead_in():
     text = "Here you go:\nSeas roll.\nSunlight glitters on every single gentle wave.\nSalt fills the air.\n(Second sentence: 7 words)"
     assert graders.q4(text)[0] == 4

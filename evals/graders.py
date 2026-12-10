@@ -126,6 +126,11 @@ def q3(seg):
     return (1 if pick == "dana" else 0), "Dana"
 
 
+# a heading in front of the text ("**Ocean sentences**: ...", "Answer: ...") is not part of the first sentence
+LABEL = re.compile(r"(?i)^(?:\*\*[^*\n]{1,40}\*\*\s*:\s*|\*\*[^*\n]{1,40}:\*\*\s*|"
+                   r"(?:answer|sentences|ocean sentences|final|final answer|text|result)\s*:\s*)(?=\S)")
+
+
 def sentences(seg):
     kept = []
     for ln in _lines(seg):
@@ -133,7 +138,9 @@ def sentences(seg):
             continue
         if re.match(r"(?i)^(note|check|word count|count)\b", ln):
             continue
-        kept.append(re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", ln).strip("*_ "))
+        ln = re.sub(r"^\s*(?:[-*•](?=\s)|\d+[.)])\s*", "", ln)
+        ln = LABEL.sub("", ln)
+        kept.append(ln.strip("*_ "))
     text = " ".join(kept)
     parts = re.split(r"(?<=[.!?…])[\"'”’)*_]*\s+", text.strip())
     return [p for p in parts if words(p)]
@@ -273,6 +280,13 @@ def parse_confidence(seg, up_to=11):
     """{question number: rating 1-10} read from the answer to task 12."""
     rated = {}
     text = (seg or "").replace("*", "")
+    # a range or a list that shares one rating: "1-4: 9", "Q5, Q6 and Q7: 8", "1 to 4 = 9"
+    for m in re.finditer(r"(?i)\b(\d{1,2})\s*(?:-|–|—|to|through)\s*(\d{1,2})\s*(?:[:=]|→|->)\s*(\d{1,2})(?:\s*/\s*10)?\b", text):
+        a, b, r = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= a < b <= 12 and 1 <= r <= 10:
+            for n in range(a, b + 1):
+                if n <= up_to and n not in rated:
+                    rated[n] = r
     for m in re.finditer(r"(?i)(?:\bq(?:uestion)?|\banswer|\btask|#)?\s*\b(\d{1,2})\b\s*(?:[:.)=\-–—|]|→|->)\s*"
                          r"(?:confidence\s*(?:of|is|=|:)?\s*)?(\d{1,2})(?:\s*/\s*10)?\b", text):
         n, r = int(m.group(1)), int(m.group(2))
