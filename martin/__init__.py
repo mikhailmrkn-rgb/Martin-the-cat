@@ -1,3 +1,3 @@
 """Martin the Cat - a desktop cat for Windows that keeps you company and chases distractions away."""
 
-__version__ = "3.4.0"
+__version__ = "3.5.0"

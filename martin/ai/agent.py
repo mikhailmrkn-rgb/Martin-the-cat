@@ -34,6 +34,12 @@ RECHECK_FROM, RECHECK_BELOW = 4, 8   # an answer the model rates 4 to 7 out of 1
 RECHECK_KEEPS = 0.6            # ... and if the second look is shorter than this share of the first, the first stays
 NO_CHANGE = re.compile(r"(?is)^\W*(?:no changes?|nothing to change|all (?:of them )?stand)\W*$")
 TANGLED = "I got a bit tangled up there. Could you say that another way?"
+# A count the model writes about its own text, "(46 words)" or "Word count: 46": it is only kept when a counting
+# tool returned that number during this turn. (A model that counts in its head is often wrong by a lot.)
+UNITS = r"(?:words?|sentences?|letters?|characters?|chars?|слов\w*|предложени\w+|букв\w*|символ\w*)"
+STATED_COUNT = re.compile(r"[ \t]*[(\[]\s*(?:about |around |roughly |approximately |~)?\d+\s+%s"
+                          r"(?:\s*(?:,|and|&|и)\s*\d+\s+%s)*\s*[)\]]" % (UNITS, UNITS), re.I)
+COUNT_LINE = re.compile(r"(?im)^[ \t>*_-]*(?:total |the )?(?:word|sentence|letter|character) count\s*[:=-]\s*\*{0,2}(\d+)\b[^\n]*\n?")
 RECHECK = ("(Check before you finish: you were not sure about {which} (you rated %d to %d out of 10). Look again "
            "at exactly those answers, and only those. Redo the working step by step from the question and use "
            "count_chars, count_words or calculate wherever they apply; don't search again for something you "
@@ -133,6 +139,23 @@ def text_tool_calls(text):
         return ""
     clean = XML_CALL.sub(take, text or "")
     return XML_LEFTOVER.sub("", clean).strip(), calls
+
+
+def counted_by_tools(messages):
+    """The numbers the counting tools (count_words, count_chars) returned in these messages."""
+    names = {c["id"]: c["function"]["name"] for m in messages for c in m.get("tool_calls") or []}
+    numbers = set()
+    for m in messages:
+        if m.get("role") == "tool" and names.get(m.get("tool_call_id")) in ("count_words", "count_chars"):
+            numbers.update(int(n) for n in re.findall(r"\d+", str(m.get("content"))))
+    return numbers
+
+
+def drop_unchecked_counts(text, counted):
+    """The text without a count of words, sentences or letters that no tool gave (see STATED_COUNT)."""
+    text = STATED_COUNT.sub(lambda m: m.group(0) if all(int(n) in counted for n in re.findall(r"\d+", m.group(0)))
+                            else "", text or "")
+    return COUNT_LINE.sub(lambda m: m.group(0) if int(m.group(1)) in counted else "", text).strip()
 
 
 def _join(kept, text):
@@ -451,7 +474,12 @@ class Assistant:
             # the second look is only used when it is a whole answer; the check itself is not part of the history
             whole = len(answer.strip()) >= RECHECK_KEEPS * len(first[0].strip()) and answer != TANGLED
             answer = answer if whole and not NO_CHANGE.match(answer) else first[0]
+        counted = counted_by_tools(new)         # (before the check is taken out of the history)
+        if first:
             new = new[:first[1]] + [{"role": "assistant", "content": answer}]
+        answer = drop_unchecked_counts(answer, counted)
+        if new and new[-1].get("role") == "assistant" and not new[-1].get("tool_calls"):
+            new[-1] = dict(new[-1], content=drop_unchecked_counts(new[-1].get("content"), counted))
         self.last_turn = {"level": level, "rechecked": bool(first)}   # what the last question got (the eval reads it)
         with self._lock:
             self._history = _trim(history + new)

@@ -10,11 +10,11 @@ DRAFT = "3. Eve is the second shortest.\nConfidence: 3: 7/10"
 FIXED = "3. Dana is the second shortest (1. Eve, 2. Dana, 3. Carl, 4. Ben, 5. Anna).\nConfidence: 3: 9/10"
 
 
-def run(script, thinking="high", user="Who is the second shortest?", **more):
+def run(script, thinking="high", user="Who is the second shortest?", executor=None, **more):
     fake = FakeLlama(script)
     done, statuses = [], []
     try:
-        a = agent.Assistant(lambda name, args: "ok", lambda kind, data: (
+        a = agent.Assistant(executor or (lambda name, args: "ok"), lambda kind, data: (
             done.append(data) if kind == "done" else statuses.append(data) if kind == "status" else None))
         s = server_mod.LocalServer("qwen3.5-4b", use_gpu=False)
         s.port = fake.port
@@ -104,3 +104,40 @@ def test_no_change_keeps_the_first_answer_even_when_it_is_short():
 def test_the_setting_turns_the_second_look_off():
     done, _, requests, _ = run([text(DRAFT)], recheck="off")
     assert done == [DRAFT] and len(requests) == 1
+
+
+# ---- a count the model writes about its own text must come from a counting tool ----------------------------------
+SEVEN = "Seas roll and glow in the sun today."          # (the text has 8 words; whatever the model says about it)
+
+
+def test_a_count_nobody_checked_is_taken_out_of_the_answer():
+    done, _, _, a = run([text("%s (46 words)" % SEVEN)], thinking="off")
+    assert done == [SEVEN]
+    assert a._history[-1]["content"] == SEVEN
+
+
+def counting(name, args):
+    return "8 words in 1 sentence. Sentence 1: 8 words, starts with 'S'." if name == "count_words" else "ok"
+
+
+def test_a_count_a_tool_gave_stays():
+    done, _, _, _ = run([text("") + tool_call("count_words", {"text": SEVEN}), text("%s (8 words)" % SEVEN)],
+                        thinking="off", executor=counting)
+    assert done == ["%s (8 words)" % SEVEN]
+
+
+def test_a_count_that_is_not_the_one_the_tool_gave_goes():
+    done, _, _, _ = run([text("") + tool_call("count_words", {"text": SEVEN}), text("%s (46 words)" % SEVEN)],
+                        thinking="off", executor=counting)
+    assert done == [SEVEN]
+
+
+def test_word_count_lines_and_several_counts_in_brackets_are_checked_too():
+    done, _, _, _ = run([text("%s\nWord count: 46\nIt is short. (8 words, 1 sentence)" % SEVEN)], thinking="off")
+    assert done == ["%s\nIt is short." % SEVEN]
+
+
+def test_numbers_that_are_not_counts_are_left_alone():
+    said = "The train takes 2 hours (150 km). A 3-word title. 12 words fit in the box."
+    done, _, _, _ = run([text(said)], thinking="off")
+    assert done == [said]
