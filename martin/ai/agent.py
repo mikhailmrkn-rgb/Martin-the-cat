@@ -38,9 +38,11 @@ RECHECK = ("(Check before you finish: you were not sure about {which} (you rated
            "at exactly those answers, and only those. Redo the working step by step from the question and use "
            "count_chars, count_words or calculate wherever they apply; don't search again for something you "
            "already looked up. For a ranking, write the whole order as a numbered list in the direction the "
-           "question asks and read the answer off the right position. If every one of them stands, reply with only "
-           "the words: No change. If you find a mistake, write the COMPLETE final answer again: every task, the "
-           "same numbering, the ratings brought up to date, and nothing about this check.)"
+           "question asks and read the answer off the right position. An answer you can't check (a book, a person or a "
+           "fact you can't find) stays exactly as it is, with its honest rating: never make up details to feel "
+           "surer. If every one of them stands, reply with only the words: No change. If you find a mistake, write "
+           "the COMPLETE final answer again: every task, the same numbering, the ratings brought up to date, and "
+           "nothing about this check.)"
            % (RECHECK_FROM, RECHECK_BELOW - 1))
 # A tool call the server didn't catch, which the model wrote out as text (Qwen's XML form)
 XML_CALL = re.compile(r"<tool_call>\s*<function=([\w.\-]+)>(.*?)</function>\s*(?:</tool_call>|$)", re.S)
