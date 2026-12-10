@@ -28,7 +28,12 @@ log = logging.getLogger(__name__)
 MAX_STEPS = 8                  # tool rounds for one question with Claude
 LOCAL_STEPS = 16               # ... with the local model: a message with 12 tasks can use a tool for several of them
 KEEP_BEFORE_TOOLS = 120        # text longer than this, written before a tool call, belongs to the answer
-NUMBERED = re.compile(r"(?m)^\s*\d+[.)]\s")       # ... and so does any text that already answers a numbered task
+# ... and so does any text that already answers a numbered task ("3. Dana", "**3. Dana**", "(3) Dana")
+NUMBERED = re.compile(r"(?m)^[ \t>*_#-]*\(?\d+[.)](?=[\s*_])")
+# A tool call the server didn't catch, which the model wrote out as text (Qwen's XML form)
+XML_CALL = re.compile(r"<tool_call>\s*<function=([\w.\-]+)>(.*?)</function>\s*(?:</tool_call>|$)", re.S)
+XML_PARAM = re.compile(r"<parameter=([\w.\-]+)>\s*(.*?)\s*</parameter>", re.S)
+XML_LEFTOVER = re.compile(r"</?tool_call>|</?function(?:=[^>]*)?>|</?parameter(?:=[^>]*)?>")
 KEEP_MESSAGES = 24
 FORGET_AFTER = 30 * 60
 IMAGE_SIDE = 1600              # pictures are shrunk to this many pixels (long side) before the AI sees them
@@ -85,6 +90,29 @@ def strip_think(text):
     return text.strip()
 
 
+def text_tool_calls(text):
+    """-> (the text without them, [tool calls]) for tool calls the model wrote as plain text. The values are
+    turned into what each tool's schema says (numbers, true/false...)."""
+    kinds = {sc["function"]["name"]: {k: v.get("type") for k, v in sc["function"]["parameters"].get("properties", {}).items()}
+             for sc in tools.openai_schemas()}
+    calls = []
+
+    def take(m):
+        args = {}
+        for key, raw in XML_PARAM.findall(m.group(2)):
+            args[key] = raw
+            if kinds.get(m.group(1), {}).get(key) in ("integer", "number", "boolean", "array", "object"):
+                try:
+                    args[key] = json.loads(raw)
+                except ValueError:
+                    pass
+        calls.append({"id": "text_call_%d" % (len(calls) + 1), "name": m.group(1),
+                      "arguments": json.dumps(args, ensure_ascii=False)})
+        return ""
+    clean = XML_CALL.sub(take, text or "")
+    return XML_LEFTOVER.sub("", clean).strip(), calls
+
+
 def _join(kept, text):
     """What the user reads: the substantial text written before a tool call, then the text after it (unless the
     model wrote the whole answer again after the call)."""
@@ -94,8 +122,8 @@ def _join(kept, text):
     probe = kept.strip()[:60]
     if probe and probe in text:
         return text
-    first = re.match(r"\s*(\d+)[.)]\s", text)       # it carries on from task N: that replaces what was written for N
-    hit = re.search(r"(?m)^\s*%s[.)]\s" % first.group(1), kept) if first else None
+    first = re.match(r"[ \t>*_#-]*\(?(\d+)[.)](?=[\s*_])", text)     # it carries on from task N: that replaces
+    hit = re.search(r"(?m)^[ \t>*_#-]*\(?%s[.)](?=[\s*_])" % first.group(1), kept) if first else None   # N and after
     if hit:
         kept = kept[:hit.start()]
         if not kept.strip():
@@ -349,6 +377,9 @@ class Assistant:
             messages = [{"role": "system", "content": system}] + history + new
             content, calls = self._chat(server, messages, schemas, settings, level, kept)
             content = strip_think(content)
+            if "<function=" in content or "<tool_call>" in content:
+                content, said = text_tool_calls(content)        # written out as text: run it, never show it
+                calls = calls or said
             if self.cancel.is_set():
                 answer = _join(kept, content)
                 break

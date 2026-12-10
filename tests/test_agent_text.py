@@ -1,5 +1,7 @@
 """The text the user reads when the model writes something before it calls a tool."""
 
+import json
+
 from fake_llama import FakeLlama, text, tool_call
 from martin.ai import agent
 from martin.ai import server as server_mod
@@ -72,3 +74,43 @@ def test_a_model_that_says_nothing_after_its_tools_is_asked_for_the_answer():
     done, _ = run([text("1. $0.20") + tool_call("count_chars", {"text": "x", "char": "r"}), [],
                    text("1. $0.20\n2. 6 r's\n3. Dana")])
     assert done == ["1. $0.20\n2. 6 r's\n3. Dana"]        # (what it wrote the first time is not shown twice)
+
+
+def test_bold_numbers_count_as_numbered_answers():
+    done, _ = run([text("**1. Pen:** $0.20\n**2. Letters:** let me count.") + tool_call("count_chars", {"text": "x", "char": "r"}),
+                   text("**2. Letters:** 6\n**3. Dana**")])
+    assert done == ["**1. Pen:** $0.20\n\n**2. Letters:** 6\n**3. Dana**"]
+
+
+XML = ("I'll search for it.\n\n<tool_call>\n<function=web_search>\n<parameter=query>\nSeven Lanterns of Oskarby\n"
+       "</parameter>\n</function>\n</tool_call>")
+
+
+def test_a_tool_call_written_out_as_text_is_run_and_never_shown():
+    ran = []
+    fake = FakeLlama([text(XML), text("I couldn't find that book.")])
+    done = []
+    try:
+        a = agent.Assistant(lambda name, args: ran.append((name, args)) or "No results found.",
+                            lambda kind, data: done.append(data) if kind == "done" else None)
+        s = server_mod.LocalServer("qwen3.5-4b", use_gpu=False)
+        s.port = fake.port
+        s.running = lambda: True
+        a._local_server = lambda settings: s
+        a.server = s
+        a._run("Summarize that book.", {"brain": "local", "model": "qwen3.5-4b", "cat_name": "Martin",
+                                          "status": "x", "thinking": "off"})
+    finally:
+        fake.close()
+    assert ran == [("web_search", {"query": "Seven Lanterns of Oskarby"})]
+    assert done == ["I couldn't find that book."] and "<" not in done[0]
+
+
+def test_the_values_of_a_text_tool_call_get_the_types_the_tool_asks_for():
+    clean, calls = agent.text_tool_calls('<tool_call><function=timer><parameter=action>focus</parameter>'
+                                          '<parameter=minutes>10</parameter></function></tool_call>')
+    assert clean == "" and json.loads(calls[0]["arguments"]) == {"action": "focus", "minutes": 10}
+    clean, calls = agent.text_tool_calls('<tool_call><function=count_chars><parameter=text>123</parameter>'
+                                          '<parameter=char>2</parameter></function></tool_call>')
+    assert json.loads(calls[0]["arguments"]) == {"text": "123", "char": "2"}          # strings stay strings
+    assert agent.text_tool_calls("plain answer") == ("plain answer", [])
