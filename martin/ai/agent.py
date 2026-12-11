@@ -31,6 +31,7 @@ KEEP_BEFORE_TOOLS = 120        # text longer than this, written before a tool ca
 # ... and so does any text that already answers a numbered task ("3. Dana", "**3. Dana**", "(3) Dana")
 NUMBERED = re.compile(r"(?m)^[ \t>*_#-]*\(?\d+[.)](?=[\s*_])")
 RECHECK_FROM, RECHECK_BELOW = 4, 8   # an answer the model rates 4 to 7 out of 10 gets one more look before it is sent
+RECHECK_ROUNDS = 3             # tool rounds the second look may use; then it must answer with what it has
 RECHECK_KEEPS = 0.6            # ... and if the second look is shorter than this share of the first, the first stays
 NO_CHANGE = re.compile(r"(?is)^\W*(?:no changes?|nothing to change|all (?:of them )?stand)\W*$")
 TANGLED = "I got a bit tangled up there. Could you say that another way?"
@@ -142,21 +143,32 @@ def text_tool_calls(text):
     return XML_LEFTOVER.sub("", clean).strip(), calls
 
 
+# What the counting tools say about a text (see tools._count_words and tools._count_chars). Only these numbers are
+# counts: the positions and the per-word numbers they also print are not what an answer would state.
+TOOL_TOTALS = [re.compile(r"\b(\d+) words? in (\d+) sentences?"), re.compile(r"Sentence \d+: (\d+) words?"),
+               re.compile(r"appears (\d+) times?"), re.compile(r"\((\d+) characters\)")]
+
+
 def counted_by_tools(messages):
-    """The numbers the counting tools (count_words, count_chars) returned in these messages."""
+    """The counts that the counting tools (count_words, count_chars) returned in these messages."""
     names = {c["id"]: c["function"]["name"] for m in messages for c in m.get("tool_calls") or []}
     numbers = set()
     for m in messages:
         if m.get("role") == "tool" and names.get(m.get("tool_call_id")) in ("count_words", "count_chars"):
-            numbers.update(int(n) for n in re.findall(r"\d+", str(m.get("content"))))
+            for pattern in TOOL_TOTALS:
+                for found in pattern.findall(str(m.get("content"))):
+                    numbers.update(int(n) for n in (found if isinstance(found, tuple) else (found,)))
     return numbers
 
 
 def drop_unchecked_counts(text, counted):
-    """The text without a count of words, sentences or letters that no tool gave (see STATED_COUNT)."""
-    text = STATED_COUNT.sub(lambda m: m.group(0) if all(int(n) in counted for n in re.findall(r"\d+", m.group(0)))
-                            else "", text or "")
-    return COUNT_LINE.sub(lambda m: m.group(0) if int(m.group(1)) in counted else "", text).strip()
+    """The text without a count of words, sentences or letters that no tool gave (see STATED_COUNT). A text that
+    would be left with nothing keeps what it said."""
+    text = text or ""
+    kept = STATED_COUNT.sub(lambda m: m.group(0) if all(int(n) in counted for n in re.findall(r"\d+", m.group(0)))
+                            else "", text)
+    kept = COUNT_LINE.sub(lambda m: m.group(0) if int(m.group(1)) in counted else "", kept).strip()
+    return kept or text.strip()
 
 
 def _join(kept, text):
@@ -419,20 +431,24 @@ class Assistant:
         answer = ""
         kept = ""         # what was written before a tool call, when it was a real piece of the answer
         first = None      # (the answer, where it sits in `new`) once the model has doubted it and looked again
+        checking = 0      # tool rounds the second look has used
+        settled = False   # the model gave its answer (or was stopped): no "out of tool rounds" call needed
         for _ in range(LOCAL_STEPS):
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
-            content, calls = self._chat(server, messages, schemas, settings, level, kept)
+            content, calls = self._chat(server, messages, schemas, settings, level, kept, quiet=first is not None)
             content = strip_think(content)
             if "<function=" in content or "<tool_call>" in content:
                 content, said = text_tool_calls(content)        # written out as text: run it, never show it
                 calls = calls or said
             if self.cancel.is_set():
                 answer = _join(kept, content)
+                settled = True
                 break
             if not calls:
                 if not content and any(m.get("role") == "tool" for m in new):
-                    content = self._last_word(server, messages, settings, level, kept)    # silent after its tools
+                    content = self._last_word(server, messages, settings, level, kept,      # silent after its tools
+                                              quiet=first is not None)
                 answer = _join(kept, content)
                 doubts = confidence.low_ratings(answer, RECHECK_BELOW, RECHECK_FROM) if (
                     first is None and level != "off" and settings.get("recheck") not in (False, "off")) else []
@@ -444,7 +460,10 @@ class Assistant:
                     self.emit("status", "Checking the answers I wasn't sure about…")
                     continue
                 new.append({"role": "assistant", "content": content})
+                settled = True
                 break
+            if first is not None and checking >= RECHECK_ROUNDS:
+                break           # the second look has had its tool rounds (a PC can take minutes for each): answer now
             if len(content) > KEEP_BEFORE_TOOLS or NUMBERED.search(content):
                 kept = _join(kept, content)
             new.append({"role": "assistant", "content": content,
@@ -464,10 +483,12 @@ class Assistant:
                 new.append({"role": "user", "content": _openai_pictures(pictures) + [
                     {"type": "text", "text": "(This is what the tool showed: %s)" %
                      ", ".join(os.path.basename(p) for p in pictures)}]})
-        else:       # out of tool rounds: ask once, without tools, for the answer from what the tools returned
+            if first is not None:
+                checking += 1
+        if not settled:     # out of tool rounds: ask once, without tools, for the answer from what the tools returned
             history = _fit(history, new, budget)
             messages = [{"role": "system", "content": system}] + history + new
-            said = self._last_word(server, messages, settings, level, kept)
+            said = self._last_word(server, messages, settings, level, kept, quiet=first is not None)
             answer = _join(kept, said) if said else (kept or TANGLED)
             if said:
                 new.append({"role": "assistant", "content": said})
@@ -484,9 +505,10 @@ class Assistant:
         self.last_turn = {"level": level, "rechecked": bool(first)}   # what the last question got (the eval reads it)
         with self._lock:
             self._history = _trim(history + new)
+        self.emit("delta", answer)      # the bubble ends up with exactly the answer that is returned
         return answer
 
-    def _last_word(self, server, messages, settings, level, kept):
+    def _last_word(self, server, messages, settings, level, kept, quiet=False):
         """The model ran out of tool rounds, or said nothing after its last tool: one more call, with no tools,
         tells it to answer now. Returns the text it wrote, or "" if that fails too."""
         self.emit("status", "Putting my answer together…")
@@ -494,7 +516,7 @@ class Assistant:
                                 "write the complete final answer to everything I asked, using what the tools "
                                 "returned and what you already know.)"}]
         try:
-            content, _calls = self._chat(server, messages, None, settings, level, kept)
+            content, _calls = self._chat(server, messages, None, settings, level, kept, quiet=quiet)
         except (ServerError, OSError) as e:
             log.warning("no final answer after the last tool round: %s", e)
             return ""
@@ -509,13 +531,15 @@ class Assistant:
             return forced                 # (the eval and the tests force a level; "auto" or nothing: choose)
         return thinking.choose(text, has_document=any(not is_image(p) for p in attachments))
 
-    def _chat(self, server, messages, schemas, settings, level, kept=""):
+    def _chat(self, server, messages, schemas, settings, level, kept="", quiet=False):
         """One call to the local model. If it ran out of room while still thinking (so it said nothing at
-        all), it is asked again without thinking, so the user always gets an answer."""
+        all), it is asked again without thinking, so the user always gets an answer. `quiet`: what it writes is not
+        shown while it is written (the second look at an answer: the first answer stays on screen until it is known
+        which of the two is used)."""
         def ask(lvl):
             return server.chat(messages, schemas, cancel=self.cancel, sampling=settings.get("sampling"), thinking=lvl,
                                on_think=lambda: self.emit("status", "Thinking hard…"),
-                               on_text=lambda t: self.emit("delta", _join(kept, strip_think(t))),
+                               on_text=lambda t: None if quiet else self.emit("delta", _join(kept, strip_think(t))),
                                on_call=lambda name: name in WORKING and self.emit("status", WORKING[name]))
         content, calls = ask(level)
         last = getattr(server, "last_call", None) or {}

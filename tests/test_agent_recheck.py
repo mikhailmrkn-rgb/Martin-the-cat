@@ -12,10 +12,12 @@ FIXED = "3. Dana is the second shortest (1. Eve, 2. Dana, 3. Carl, 4. Ben, 5. An
 
 def run(script, thinking="high", user="Who is the second shortest?", executor=None, **more):
     fake = FakeLlama(script)
-    done, statuses = [], []
+    done, statuses, deltas = [], [], []
     try:
         a = agent.Assistant(executor or (lambda name, args: "ok"), lambda kind, data: (
-            done.append(data) if kind == "done" else statuses.append(data) if kind == "status" else None))
+            done.append(data) if kind == "done" else statuses.append(data) if kind == "status"
+            else deltas.append(data) if kind == "delta" else None))
+        a.deltas = deltas
         s = server_mod.LocalServer("qwen3.5-4b", use_gpu=False)
         s.port = fake.port
         s.running = lambda: True
@@ -141,3 +143,46 @@ def test_numbers_that_are_not_counts_are_left_alone():
     said = "The train takes 2 hours (150 km). A 3-word title. 12 words fit in the box."
     done, _, _, _ = run([text(said)], thinking="off")
     assert done == [said]
+
+
+# ---- what the user watches in the bubble ----------------------------------------------------------------------
+def test_the_second_look_is_not_shown_while_it_is_written_and_the_bubble_ends_with_the_answer():
+    done, _, _, a = run([text(DRAFT), text(FIXED)])
+    assert a.deltas[0].startswith("3. Eve")              # the first answer streams in as usual
+    assert FIXED not in a.deltas[:-1]                    # the second one doesn't stream over it ...
+    assert a.deltas[-1] == done[0] == FIXED              # ... but the bubble ends with the answer that is used
+
+
+def test_when_the_second_look_says_no_change_the_bubble_keeps_the_first_answer():
+    done, _, _, a = run([text(DRAFT), text("No change.")])
+    assert done == [DRAFT]
+    assert not any("No change" in d for d in a.deltas)
+    assert a.deltas[-1] == DRAFT
+
+
+def test_the_bubble_ends_with_the_answer_after_a_count_was_taken_out():
+    done, _, _, a = run([text("%s (46 words)" % SEVEN)], thinking="off")
+    assert done == [SEVEN] and a.deltas[-1] == SEVEN
+
+
+def test_the_second_look_gets_only_a_few_tool_rounds_then_has_to_answer():
+    searches = [text("") + tool_call("web_search", {"query": "q%d" % i}, call_id="c%d" % i) for i in range(6)]
+    # the draft, then three rounds of tools, a fourth tool call that is not run, and the tool-free last word
+    done, _, requests, _ = run([text(DRAFT)] + searches[:4] + [text(FIXED)])
+    assert done == [FIXED]
+    assert len(requests) == 1 + 4 + 1
+    assert "tools" not in requests[-1] or not requests[-1]["tools"]        # the last call has no tools
+    assert "do not call any more" in last_user_messages(requests[-1])[-1]
+
+
+def test_only_the_totals_of_the_tool_count_not_its_positions():
+    def executor(name, args):
+        return "'s' appears 3 times in 'sassy' (5 characters). Positions: 1, 3, 4." if name == "count_chars" else "ok"
+    done, _, _, _ = run([text("") + tool_call("count_chars", {"text": "sassy", "char": "s"}),
+                         text("Sassy (3 letters). Sassy (4 letters).")], thinking="off", executor=executor)
+    assert done == ["Sassy (3 letters). Sassy."]          # 3 is what the tool counted; 4 was only a position
+
+
+def test_an_answer_that_is_nothing_but_a_count_is_not_emptied():
+    done, _, _, _ = run([text("Word count: 12")], thinking="off")
+    assert done == ["Word count: 12"]
